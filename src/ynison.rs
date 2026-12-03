@@ -114,6 +114,7 @@ impl Client {
         uid: String,
         device: String,
         api: Api,
+        interface: Option<String>,
         tx: mpsc::Sender<Msg>,
     ) -> Result<Self> {
         let desired = Arc::new(Mutex::new(Desired::default()));
@@ -123,7 +124,18 @@ impl Client {
         std::thread::Builder::new()
             .name("ynison".into())
             .spawn(move || {
-                worker(Identity { token, uid, device }, api, tx, shared, pending);
+                worker(
+                    Identity {
+                        token,
+                        uid,
+                        device,
+                        interface,
+                    },
+                    api,
+                    tx,
+                    shared,
+                    pending,
+                );
                 let _ = done_tx.send(());
             })?;
         Ok(Self {
@@ -157,6 +169,7 @@ struct Identity {
     token: String,
     uid: String,
     device: String,
+    interface: Option<String>,
 }
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -186,7 +199,7 @@ fn encode(s: &str) -> String {
         })
         .collect()
 }
-fn open(host: &str, path: &str, headers: &Value) -> Result<Socket> {
+fn open(host: &str, path: &str, headers: &Value, interface: Option<&str>) -> Result<Socket> {
     // Do not accept a redirect to a different service with the account's credentials.
     if !(host == REDIRECTOR || host.ends_with(".music.yandex.ru")) {
         bail!("unexpected Ynison host");
@@ -200,14 +213,14 @@ fn open(host: &str, path: &str, headers: &Value) -> Result<Socket> {
         "Origin",
         HeaderValue::from_static("https://music.yandex.ru"),
     );
-    let mut stream = None;
+    let mut stream = Err(std::io::Error::other("нет адресов Ynison"));
     for addr in (host, 443).to_socket_addrs()? {
-        if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_secs(5)) {
-            stream = Some(s);
+        stream = crate::network::connect(addr, interface, Duration::from_secs(5));
+        if stream.is_ok() {
             break;
         }
     }
-    let stream = stream.context("Ynison connection failed")?;
+    let stream = stream.context("не удалось подключиться к Ynison")?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let (ws, _) = tungstenite::client_tls_with_config(
@@ -261,6 +274,7 @@ fn connect(id: &Identity, volume: f64) -> Result<Socket> {
         REDIRECTOR,
         "/redirector.YnisonRedirectService/GetRedirectToYnison",
         &headers,
+        id.interface.as_deref(),
     )?;
     let r = recv(&mut redirector)?.context("Ynison redirect timeout")?;
     let host = r["host"].as_str().context("Ynison redirect failed")?;
@@ -271,6 +285,7 @@ fn connect(id: &Identity, volume: f64) -> Result<Socket> {
         host,
         "/ynison_state.YnisonStateService/PutYnisonState",
         &headers,
+        id.interface.as_deref(),
     )?;
     let empty = json!({"device_id":id.device,"version":0,"timestamp_ms":0});
     let state = json!({"player_queue":{"current_playable_index":-1,"entity_id":"","entity_type":"VARIOUS","playable_list":[],"options":{"repeat_mode":"NONE"},"entity_context":"BASED_ON_ENTITY_BY_DEFAULT","version":empty},"status":{"duration_ms":0,"paused":true,"playback_speed":1,"progress_ms":0,"version":empty}});
@@ -989,7 +1004,12 @@ mod tests {
         let mut versions = RemoteVersions::default();
         assert!(
             versions
-                .events(&frame, "local", &desired, &Api::new("unused"))
+                .events(
+                    &frame,
+                    "local",
+                    &desired,
+                    &Api::new("unused", None).unwrap()
+                )
                 .is_empty()
         );
         assert!(matches!(
@@ -1000,7 +1020,12 @@ mod tests {
         frame["active_device_id_optional"] = json!("local");
         assert!(matches!(
             versions
-                .events(&frame, "local", &desired, &Api::new("unused"))
+                .events(
+                    &frame,
+                    "local",
+                    &desired,
+                    &Api::new("unused", None).unwrap()
+                )
                 .as_slice(),
             [Event::RemotePlayback {
                 claim: 3,
@@ -1011,20 +1036,35 @@ mod tests {
         ));
         assert!(
             versions
-                .events(&frame, "local", &desired, &Api::new("unused"))
+                .events(
+                    &frame,
+                    "local",
+                    &desired,
+                    &Api::new("unused", None).unwrap()
+                )
                 .is_empty()
         );
         frame["player_state"]["status"]["version"] = json!({"device_id":"local","timestamp_ms":50});
         assert!(
             versions
-                .events(&frame, "local", &desired, &Api::new("unused"))
+                .events(
+                    &frame,
+                    "local",
+                    &desired,
+                    &Api::new("unused", None).unwrap()
+                )
                 .is_empty()
         );
         frame["player_state"]["status"]["version"] = json!({"device_id":"phone","timestamp_ms":11});
         frame["player_state"]["status"]["paused"] = json!(false);
         assert!(matches!(
             versions
-                .events(&frame, "local", &desired, &Api::new("unused"))
+                .events(
+                    &frame,
+                    "local",
+                    &desired,
+                    &Api::new("unused", None).unwrap()
+                )
                 .as_slice(),
             [Event::RemotePlayback { paused: false, .. }]
         ));
@@ -1034,7 +1074,7 @@ mod tests {
         assert_eq!(number(&json!("50866")), Some(50866));
         assert_eq!(number(&json!(-1)), None);
         assert_eq!(number(&json!("-1")), None);
-        let api = Api::new("unused");
+        let api = Api::new("unused", None).unwrap();
         assert!(restore(&json!({"player_state":{"player_queue":{"playable_list":[{"playable_type":"TRACK","playable_id":"1"}],"current_playable_index":5}}}), &api).is_err());
         assert!(restore(&json!({}), &api).unwrap().is_none());
     }
@@ -1068,6 +1108,7 @@ mod tests {
             None,
         );
         let id = Identity {
+            interface: None,
             token: String::new(),
             uid: "1".into(),
             device: "test".into(),
@@ -1098,9 +1139,10 @@ mod tests {
         let token = crate::config::env_str("TOKEN")
             .or_else(|| crate::config::Config::load().token)
             .expect("token");
-        let mut api = Api::new(&token);
+        let mut api = Api::new(&token, None).unwrap();
         let account = api.account_status().unwrap();
         let id = Identity {
+            interface: None,
             token,
             uid: account.uid,
             device: crate::api::random_uuid(),

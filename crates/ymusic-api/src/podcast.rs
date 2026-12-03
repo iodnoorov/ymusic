@@ -344,12 +344,12 @@ impl Api {
         body.push_str(&format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"withProgress\"\r\n\r\ntrue\r\n--{BOUNDARY}--\r\n"));
         let r = self.result(|| {
             self.req("POST", "/tracks", &[])
-                .set(
+                .header(
                     "Content-Type",
                     &format!("multipart/form-data; boundary={BOUNDARY}"),
                 )
-                .send_bytes(body.as_bytes())
-                .map_err(Box::new)
+                .body(body.clone())
+                .send()
         })?;
         let values = r.as_array().context("нет эпизодов в ответе")?;
         // Preserve album page order even if /tracks changes its result ordering.

@@ -41,9 +41,9 @@ struct Job {
 }
 
 impl Job {
-    fn new(file: &TrackFile, tls: &Arc<rustls::ClientConfig>) -> Arc<Job> {
+    fn new(file: &TrackFile, tls: &Arc<rustls::ClientConfig>, interface: Option<&str>) -> Arc<Job> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        let download = Download::start(&file.url, tls);
+        let download = Download::start(&file.url, tls, interface);
         let (ready, prepared) = mpsc::channel();
         let (d, length) = (download.clone(), file.length);
         let _ = std::thread::Builder::new()
@@ -326,11 +326,15 @@ impl Control {
         match cmd {
             Cmd::Load(file) => {
                 self.reset(events)?;
-                self.start(Job::new(&file, &self.options.tls));
+                self.start(Job::new(
+                    &file,
+                    &self.options.tls,
+                    self.options.interface.as_deref(),
+                ));
                 self.set_paused(false, events)?;
             }
             Cmd::Append(file) => {
-                let job = Job::new(&file, &self.options.tls);
+                let job = Job::new(&file, &self.options.tls, self.options.interface.as_deref());
                 if let Some(old) = self.shared.next.locked().replace(job.clone()) {
                     old.cancel();
                 }
@@ -1094,7 +1098,7 @@ mod tests {
             start: 0.0,
             crossfade: true,
         };
-        let job = Job::new(&file, &crate::fetch::tests::tls());
+        let job = Job::new(&file, &crate::fetch::tests::tls(), None);
         let download = job.download.clone();
         drop(job);
         let err = download.reader().read(&mut [0; 16]).unwrap_err();
@@ -1165,6 +1169,7 @@ mod scheduling_tests {
             options: Options {
                 output: None,
                 alsa_device: None,
+                interface: None,
                 tls: crate::fetch::tests::tls(),
             },
             output: None,
@@ -1461,6 +1466,7 @@ mod scheduling_tests {
             options: Options {
                 output: None,
                 alsa_device: None,
+                interface: None,
                 tls: crate::fetch::tests::tls(),
             },
             output: None,

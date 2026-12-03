@@ -5,7 +5,7 @@ default-members = [".", "crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "3.14.0"
+version = "3.15.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -21,7 +21,7 @@ libc = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = { version = "2", features = ["json"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots-no-provider"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
@@ -57,11 +57,13 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 image.workspace = true
 libc.workspace = true
+reqwest.workspace = true
 ratatui = "0.29"
 ratatui-image = { version = "8.1", default-features = false, features = ["crossterm"] }
 serde.workspace = true
 serde_json.workspace = true
 signal-hook = "0.3"
+socket2 = { version = "0.6", features = ["all"] }
 tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 [dev-dependencies]

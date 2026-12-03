@@ -39,6 +39,7 @@ pub struct Options {
     pub output: Option<String>,
     /// The ALSA device (`hw:1,0` or `1,0`); otherwise every one, card by card.
     pub alsa_device: Option<String>,
+    pub interface: Option<String>,
     /// TLS for the downloads.
     pub tls: Arc<rustls::ClientConfig>,
 }

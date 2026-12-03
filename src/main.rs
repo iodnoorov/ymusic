@@ -6,6 +6,7 @@ mod effect;
 mod input;
 mod keymap;
 mod media;
+mod network;
 mod title;
 mod ui;
 mod ynison;
@@ -20,6 +21,7 @@ use clap::{Parser, Subcommand};
 use config::Config;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::execute;
+use std::io::IsTerminal;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +43,9 @@ struct Cli {
     /// Без иконок Nerd Font (если шрифт не установлен)
     #[arg(long)]
     no_icons: bool,
+    /// На этот запуск использовать системный маршрут для обеих служб
+    #[arg(long, global = true)]
+    system_network: bool,
 }
 
 #[derive(Subcommand)]
@@ -78,37 +83,45 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut cfg = Config::load();
 
+    if matches!(cli.command, Some(Cmd::Logout)) {
+        cfg.token = None;
+        cfg.save()?;
+        println!("Токен удалён.");
+        warn_env_token();
+        return Ok(());
+    }
+
+    let mut yandex_interface =
+        interface(&cfg.settings.yandex_interface, cli.system_network).map(str::to_owned);
+    let initial_token = match &cli.command {
+        Some(Cmd::Login {
+            token: Some(token), ..
+        }) => Some((
+            auth::parse_token(token).context("некорректный токен")?,
+            true,
+        )),
+        Some(Cmd::Login { browser: true, .. }) => Some((auth::browser_login()?, true)),
+        Some(Cmd::Login { .. }) => None,
+        _ => config::env_str("TOKEN")
+            .filter(|t| !t.is_empty())
+            .or_else(|| cfg.token.clone())
+            .map(|token| (token, false)),
+    };
+    let (token, api, account) = authorize(&mut cfg, initial_token, &mut yandex_interface)?;
     match cli.command {
-        Some(Cmd::Login { token, browser }) => return login(&mut cfg, token, browser),
-        Some(Cmd::Logout) => {
-            cfg.token = None;
-            cfg.save()?;
-            println!("Токен удалён.");
-            warn_env_token();
-            return Ok(());
-        }
+        Some(Cmd::Login { .. }) => return Ok(()),
         Some(Cmd::Whoami) => {
-            let mut api = api::Api::new(&token(&mut cfg)?);
-            api.web = cfg.settings.web_api;
-            let a = api.account_status()?;
             println!(
                 "{} ({}) uid={} Плюс: {}",
-                a.name,
-                a.login,
-                a.uid,
-                if a.has_plus { "да" } else { "нет" }
+                account.name,
+                account.login,
+                account.uid,
+                if account.has_plus { "да" } else { "нет" }
             );
             return Ok(());
         }
-        None => {}
+        _ => {}
     }
-
-    let token = token(&mut cfg)?;
-    let mut api = api::Api::new(&token);
-    api.web = cfg.settings.web_api;
-    let account = api
-        .account_status()
-        .context("не удалось войти (попробуйте `ymusic login`)")?;
 
     let (tx, rx) = mpsc::channel();
     // `YMUSIC_OUTPUT` applies to this run only, as `--no-icons` below.
@@ -118,6 +131,7 @@ fn main() -> Result<()> {
         output: output.id(),
         alsa_device: config::env_str("ALSA_DEVICE"),
         tls: api::tls_config(),
+        interface: yandex_interface.clone(),
     };
     let player = player::Player::spawn(tx.clone(), cfg.settings.volume, options)?;
     if cfg.settings.ynison_device_id.is_empty() {
@@ -128,10 +142,15 @@ fn main() -> Result<()> {
         account.uid.clone(),
         cfg.settings.ynison_device_id.clone(),
         api.clone(),
+        yandex_interface,
         tx.clone(),
     )?;
     let (remote, input_tx, signal_tx) = (tx.clone(), tx.clone(), tx.clone());
-    let mut runtime = effect::Runtime::new(player, tx);
+    let lastfm = api::lastfm::client(interface(
+        &cfg.settings.lastfm_interface,
+        cli.system_network,
+    ))?;
+    let mut runtime = effect::Runtime::new(player, tx, lastfm);
     let s = &cfg.settings;
     let mut app = app::App::new(api, account, s.volume);
     app.start();
@@ -145,6 +164,9 @@ fn main() -> Result<()> {
     app.finish_track = s.finish_track;
     app.podcast_all = s.podcast_all;
     app.output = output;
+    app.interfaces = network::interfaces();
+    app.yandex_interface = s.yandex_interface.clone();
+    app.lastfm_interface = s.lastfm_interface.clone();
     app.hide_account = s.hide_account;
     app.remaining_time = s.remaining_time;
     app.show_audio_info = s.show_audio_info;
@@ -471,6 +493,8 @@ fn settings_of(app: &app::App, saved: &config::Settings, run: RunOnly) -> config
         podcast_all: app.podcast_all,
         repeat: app.queue.repeat(),
         web_api: app.api.web,
+        yandex_interface: app.yandex_interface.clone(),
+        lastfm_interface: app.lastfm_interface.clone(),
         output: own(app.output, run.output, saved.output),
         hide_account: app.hide_account,
         remaining_time: app.remaining_time,
@@ -489,38 +513,81 @@ fn warn_env_token() {
     }
 }
 
-fn token(cfg: &mut Config) -> Result<String> {
-    if let Some(t) = config::env_str("TOKEN").filter(|t| !t.is_empty()) {
-        return Ok(t);
+fn interface(saved: &Option<String>, system_network: bool) -> Option<&str> {
+    if system_network {
+        None
+    } else {
+        saved.as_deref().filter(|name| !name.is_empty())
     }
-    if let Some(t) = cfg.token.clone() {
-        return Ok(t);
-    }
-    println!("Вы не вошли в аккаунт.");
-    login(cfg, None, false)?;
-    cfg.token.clone().context("нет токена")
 }
 
-fn login(cfg: &mut Config, token: Option<String>, browser: bool) -> Result<()> {
-    let token = match token {
-        Some(t) => auth::parse_token(&t).context("некорректный токен")?,
-        None if browser => auth::browser_login()?,
-        None => auth::interactive_login()?,
-    };
-    let mut api = api::Api::new(&token);
-    let acc = api.account_status().context("токен не подошёл")?;
-    cfg.token = Some(token);
-    cfg.save()?;
-    println!(
-        "\n  ✓ Вход выполнен: {} ({}){}\n  Токен сохранён в {}",
-        acc.name,
-        acc.login,
-        if acc.has_plus {
-            " · Плюс"
-        } else {
-            " · без Плюса (только 30-секундные превью)"
-        },
-        config::path().display()
-    );
-    Ok(())
+fn authorize(
+    cfg: &mut Config,
+    mut candidate: Option<(String, bool)>,
+    route: &mut Option<String>,
+) -> Result<(String, api::Api, api::Account)> {
+    let interactive = std::io::stdin().is_terminal();
+    let mut try_connect = candidate.is_some();
+    let mut route_changed = false;
+    loop {
+        if try_connect && let Some((token, save)) = candidate.as_ref() {
+            let mut api = api::Api::new(token, route.as_deref())?;
+            api.web = cfg.settings.web_api;
+            match api.account_status() {
+                Ok(account) => {
+                    if *save {
+                        cfg.token = Some(token.clone());
+                    }
+                    if route_changed {
+                        cfg.settings.yandex_interface = route.clone();
+                    }
+                    if *save || route_changed {
+                        cfg.save()?;
+                    }
+                    if *save {
+                        println!(
+                            "\n  ✓ Вход выполнен: {} ({}){}\n  Токен сохранён в {}",
+                            account.name,
+                            account.login,
+                            if account.has_plus {
+                                " · Плюс"
+                            } else {
+                                " · без Плюса (только 30-секундные превью)"
+                            },
+                            config::path().display(),
+                        );
+                    }
+                    return Ok((token.clone(), api, account));
+                }
+                Err(error) => {
+                    let kind = api::ApiError::from_anyhow(&error);
+                    let error = error.context(format!(
+                        "не удалось подключиться к Яндекс Музыке ({})",
+                        route.as_deref().unwrap_or("Системный маршрут"),
+                    ));
+                    if !interactive || !(kind.is_network() || kind.is_unauthorized()) {
+                        return Err(error);
+                    }
+                    eprintln!("  {error:#}");
+                }
+            }
+        }
+
+        try_connect = match auth::login_menu(route.as_deref(), candidate.is_some())? {
+            auth::LoginAction::Retry => true,
+            auth::LoginAction::Token(token) => {
+                candidate = Some((token, true));
+                true
+            }
+            auth::LoginAction::Interface => {
+                if let Some(selected) = auth::choose_interface()? {
+                    *route = selected;
+                    route_changed = true;
+                    candidate.is_some()
+                } else {
+                    false
+                }
+            }
+        };
+    }
 }

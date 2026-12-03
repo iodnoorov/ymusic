@@ -99,7 +99,7 @@ sudo dnf install ./ymusic-cli-*.x86_64.rpm   # на ARM64 — *.aarch64.rpm
 Установка в Linux:
 
 ```bash
-V=3.14.0
+V=3.15.0
 A=$(uname -m)   # x86_64 или aarch64
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz"
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz.sha256"
@@ -123,10 +123,10 @@ xattr -d com.apple.quarantine ./ymusic
 Нужны Rust **1.89 или новее** и компилятор C++. В macOS предварительно установите Command Line Tools:
 `xcode-select --install`.
 
-Установка версии 3.14.0 через Cargo:
+Установка версии 3.15.0 через Cargo:
 
 ```bash
-cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.14.0 ymusic-cli
+cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.15.0 ymusic-cli
 ```
 
 Чтобы собрать текущую версию из репозитория:
@@ -263,6 +263,7 @@ Ynison восстанавливает очередь, текущий трек и
 - повтор, добавление выпусков подкастов и режим «Доигрывать трек» — новый список начнётся после текущего трека;
 - обложка или спектр, иконки, обратный отсчёт времени и скрытие аккаунта в заголовке;
 - Last.fm, «Меньше ИИ-музыки» и выбор API — мобильного или сайта, если один из них работает нестабильно.
+- Отдельный сетевой интерфейс для Яндекс Музыки и Last.fm на Linux и macOS. Применяется при следующем запуске.
 
 Токен и настройки хранятся в `~/.config/ymusic/config.json` (или `$XDG_CONFIG_HOME/ymusic/config.json`),
 права файла — `0600`. Если редактируете конфиг вручную, сначала закройте приложение:

@@ -111,11 +111,16 @@ impl Shared {
 pub struct Download(Arc<Shared>);
 
 impl Download {
-    pub fn start(url: &str, tls: &Arc<rustls::ClientConfig>) -> Download {
-        Self::start_with(url, tls, IO_TIMEOUT)
+    pub fn start(url: &str, tls: &Arc<rustls::ClientConfig>, interface: Option<&str>) -> Download {
+        Self::start_with(url, tls, interface, IO_TIMEOUT)
     }
 
-    fn start_with(url: &str, tls: &Arc<rustls::ClientConfig>, stall: Duration) -> Download {
+    fn start_with(
+        url: &str,
+        tls: &Arc<rustls::ClientConfig>,
+        interface: Option<&str>,
+        stall: Duration,
+    ) -> Download {
         let shared = Arc::new(Shared::default());
         match tempfile::tempfile() {
             Ok(file) => shared.state.locked().file = Some(file),
@@ -127,11 +132,12 @@ impl Download {
             }
         }
         let (s, url, tls) = (shared.clone(), url.to_string(), tls.clone());
+        let interface = interface.map(str::to_owned);
         if let Err(e) = std::thread::Builder::new()
             .name("player-download".into())
             .spawn({
                 let s = s.clone();
-                move || run(&s, &url, tls, stall)
+                move || run(&s, &url, tls, interface.as_deref(), stall)
             })
         {
             s.update(|st| st.error = Some(e.to_string()));
@@ -197,8 +203,10 @@ fn content_range(value: &str) -> Option<ContentRange> {
     (start < end && total.is_none_or(|n| end <= n)).then_some(ContentRange { start, end, total })
 }
 
-fn content_length(resp: &ureq::Response) -> Result<Option<u64>, String> {
-    resp.header("Content-Length")
+fn content_length(resp: &reqwest::blocking::Response) -> Result<Option<u64>, String> {
+    resp.headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
         .map(|v| v.parse().map_err(|_| "неверный Content-Length".into()))
         .transpose()
 }
@@ -318,24 +326,25 @@ fn receive(
 
 fn fetch(
     shared: &Shared,
-    agent: &ureq::Agent,
+    agent: &reqwest::blocking::Client,
     url: &str,
     request: &Range<u64>,
     progress: &mut bool,
 ) -> Received {
     let sequential = shared.state.locked().sequential;
-    let mut req = agent.get(url).set("Accept-Encoding", "identity");
+    let mut req = agent.get(url).header("Accept-Encoding", "identity");
     if !sequential {
-        req = req.set(
+        req = req.header(
             "Range",
             &format!("bytes={}-{}", request.start, request.end - 1),
         );
     }
-    let resp = match req.call() {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(416, resp)) => {
+    let resp = match req.send() {
+        Ok(resp) if resp.status() == 416 => {
             let total = resp
-                .header("Content-Range")
+                .headers()
+                .get("Content-Range")
+                .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.strip_prefix("bytes */"))
                 .and_then(|v| v.parse::<u64>().ok());
             return match total {
@@ -350,10 +359,14 @@ fn fetch(
                 _ => Received::Fatal("неверный ответ HTTP 416 / Content-Range".into()),
             };
         }
-        Err(e) => return Received::Retry(e.to_string()),
+        Ok(resp) if resp.status().is_success() => resp,
+        Ok(resp) => return Received::Retry(format!("HTTP {}", resp.status().as_u16())),
+        Err(e) => return Received::Retry(e.without_url().to_string()),
     };
     if resp
-        .header("Content-Encoding")
+        .headers()
+        .get("Content-Encoding")
+        .and_then(|v| v.to_str().ok())
         .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
     {
         return Received::Fatal(
@@ -364,9 +377,14 @@ fn fetch(
         Ok(n) => n,
         Err(e) => return Received::Fatal(e),
     };
-    let (offset, end, sequential) = match resp.status() {
+    let (offset, end, sequential) = match resp.status().as_u16() {
         206 => {
-            let Some(range) = resp.header("Content-Range").and_then(content_range) else {
+            let Some(range) = resp
+                .headers()
+                .get("Content-Range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(content_range)
+            else {
                 return Received::Fatal("нет корректного Content-Range для HTTP 206".into());
             };
             if sequential
@@ -400,24 +418,32 @@ fn fetch(
         }
         status => return Received::Fatal(format!("неожиданный HTTP-статус {status}")),
     };
-    receive(
-        shared,
-        resp.into_reader(),
-        request,
-        offset,
-        end,
-        sequential,
-        progress,
-    )
+    receive(shared, resp, request, offset, end, sequential, progress)
 }
 
-fn run(shared: &Shared, url: &str, tls: Arc<rustls::ClientConfig>, io_timeout: Duration) {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(io_timeout)
-        .timeout_read(io_timeout)
-        .timeout_write(io_timeout)
-        .tls_config(tls)
-        .build();
+fn run(
+    shared: &Shared,
+    url: &str,
+    tls: Arc<rustls::ClientConfig>,
+    interface: Option<&str>,
+    io_timeout: Duration,
+) {
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(io_timeout)
+        .timeout(io_timeout)
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .no_proxy()
+        .use_preconfigured_tls((*tls).clone());
+    if let Some(interface) = interface {
+        builder = builder.interface(interface);
+    }
+    let agent = match builder.build() {
+        Ok(agent) => agent,
+        Err(e) => {
+            shared.update(|s| s.error = Some(e.to_string()));
+            return;
+        }
+    };
     let mut retries = 0;
     loop {
         let request = {
@@ -710,7 +736,7 @@ pub(crate) mod tests {
         }
 
         fn download(&self) -> Download {
-            Download::start_with(&self.url, &tls(), Duration::from_millis(200))
+            Download::start_with(&self.url, &tls(), None, Duration::from_millis(200))
         }
     }
 
@@ -1011,7 +1037,7 @@ pub(crate) mod tests {
     #[test]
     fn cancellation_wakes_readers_without_waiting_for_the_socket() {
         let server = Server::new(bytes(4096), Mode::Stall);
-        let d = Download::start_with(&server.url, &tls(), Duration::from_secs(3));
+        let d = Download::start_with(&server.url, &tls(), None, Duration::from_secs(3));
         let mut reader = d.reader();
         reader.read_exact(&mut [0; 16]).unwrap();
         let (tx, rx) = mpsc::channel();

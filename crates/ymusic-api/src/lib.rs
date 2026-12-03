@@ -333,7 +333,7 @@ pub struct WaveBatch {
 
 #[derive(Clone)]
 pub struct Api {
-    agent: ureq::Agent,
+    agent: reqwest::blocking::Client,
     token: String,
     pub uid: String,
     /// Requests go to the website API (`WEB_BASE`) instead of the mobile one.
@@ -394,18 +394,20 @@ impl ApiError {
         }
     }
 
-    /// Tells the kind of an error from a request (`handle`, ureq) or anything else.
+    /// Tells the kind of an error from a request (`handle`, reqwest) or anything else.
     pub fn from_anyhow(e: &anyhow::Error) -> ApiError {
         let kind = if let Some(a) = e.downcast_ref::<ApiError>() {
             a.kind
         } else {
-            match e.downcast_ref::<ureq::Error>() {
-                Some(ureq::Error::Status(401, _)) => ErrorKind::Unauthorized,
-                Some(ureq::Error::Status(429, _)) => ErrorKind::RateLimited,
-                Some(ureq::Error::Status(code, _)) => ErrorKind::Http(*code),
-                Some(ureq::Error::Transport(_)) => ErrorKind::Network,
-                None if e.downcast_ref::<std::io::Error>().is_some() => ErrorKind::Network,
-                None => ErrorKind::Other,
+            match e.downcast_ref::<reqwest::Error>() {
+                Some(e) if e.status().is_some() => match e.status().unwrap().as_u16() {
+                    401 => ErrorKind::Unauthorized,
+                    429 => ErrorKind::RateLimited,
+                    code => ErrorKind::Http(code),
+                },
+                Some(e) if e.is_connect() || e.is_timeout() || e.is_body() => ErrorKind::Network,
+                _ if e.downcast_ref::<std::io::Error>().is_some() => ErrorKind::Network,
+                _ => ErrorKind::Other,
             }
         };
         ApiError::new(kind, format!("{e:#}"))
@@ -445,83 +447,95 @@ impl From<&str> for ApiError {
     }
 }
 
-/// The outcome of a request; the error is boxed, being large.
-type Sent = std::result::Result<ureq::Response, Box<ureq::Error>>;
+type Sent = std::result::Result<reqwest::blocking::Response, reqwest::Error>;
 
 fn handle(r: Sent) -> Result<Value> {
-    let e = match r {
-        Ok(resp) => return Ok(resp.into_json()?),
-        Err(e) => *e,
-    };
-    match e {
-        ureq::Error::Status(code, resp) => {
-            let body = resp.into_string().unwrap_or_default();
-            let msg = serde_json::from_str::<Value>(&body)
-                .ok()
-                .and_then(|v| {
-                    v["error"]["message"]
-                        .as_str()
-                        .or(v["error"]["name"].as_str())
-                        .or(v["error"].as_str())
-                        // The website API: `{name, message}` without a wrapper.
-                        .or(v["message"].as_str())
-                        .or(v["name"].as_str())
-                        .map(String::from)
-                })
-                .unwrap_or_else(|| body.chars().take(200).collect());
-            Err(match code {
-                401 => ApiError::new(
-                    ErrorKind::Unauthorized,
-                    format!("HTTP 401: токен недействителен, выполните `ymusic login` ({msg})"),
-                ),
-                429 => ApiError::new(ErrorKind::RateLimited, format!("HTTP 429: {msg}")),
-                _ => ApiError::new(ErrorKind::Http(code), format!("HTTP {code}: {msg}")),
-            }
-            .into())
-        }
-        e => Err(e.into()),
+    let resp = r.map_err(reqwest::Error::without_url)?;
+    let code = resp.status().as_u16();
+    if (400..600).contains(&code) {
+        Err(http_error(code, &resp.text().unwrap_or_default()).into())
+    } else {
+        Ok(resp.json().map_err(reqwest::Error::without_url)?)
+    }
+}
+
+fn http_error(code: u16, body: &str) -> ApiError {
+    let msg = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v["error"]["message"]
+                .as_str()
+                .or(v["error"]["name"].as_str())
+                .or(v["error"].as_str())
+                // The website API: `{name, message}` without a wrapper.
+                .or(v["message"].as_str())
+                .or(v["name"].as_str())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| body.chars().take(200).collect());
+    match code {
+        401 => ApiError::new(
+            ErrorKind::Unauthorized,
+            format!("HTTP 401: токен недействителен, выполните `ymusic login` ({msg})"),
+        ),
+        429 => ApiError::new(ErrorKind::RateLimited, format!("HTTP 429: {msg}")),
+        _ => ApiError::new(ErrorKind::Http(code), format!("HTTP {code}: {msg}")),
+    }
+}
+
+fn http_client(interface: Option<&str>) -> reqwest::blocking::ClientBuilder {
+    let builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .no_proxy()
+        .use_preconfigured_tls((*tls_config()).clone());
+    match interface {
+        Some(interface) => builder.interface(interface),
+        None => builder,
     }
 }
 
 impl Api {
-    pub fn new(token: &str) -> Api {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .user_agent("Yandex-Music-API")
-            .tls_config(tls_config())
-            .build();
-        Api {
-            agent,
+    pub fn new(token: &str, interface: Option<&str>) -> Result<Api> {
+        Ok(Api {
+            agent: http_client(interface)
+                .timeout(Duration::from_secs(30))
+                .user_agent("Yandex-Music-API")
+                .build()?,
             token: token.to_string(),
             uid: String::new(),
             web: false,
             less_ai: false,
-        }
+        })
     }
 
-    fn req(&self, method: &str, path: &str, query: &[(&str, &str)]) -> ureq::Request {
+    fn req(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> reqwest::blocking::RequestBuilder {
         let mut r = self
             .agent
             .request(
-                method,
-                &format!("{}{path}", if self.web { WEB_BASE } else { BASE }),
+                reqwest::Method::from_bytes(method.as_bytes()).expect("valid HTTP method"),
+                format!("{}{path}", if self.web { WEB_BASE } else { BASE }),
             )
-            .set("Authorization", &format!("OAuth {}", self.token))
-            .set("Accept-Language", "ru");
+            .header("Authorization", &format!("OAuth {}", self.token))
+            .header("Accept-Language", "ru");
         if self.web {
             r = r
-                .set("X-Yandex-Music-Client", "YandexMusicWebNext/1.0.0")
-                .set("X-Yandex-Music-Without-Invocation-Info", "1")
-                .set("Origin", "https://music.yandex.ru");
+                .header("X-Yandex-Music-Client", "YandexMusicWebNext/1.0.0")
+                .header("X-Yandex-Music-Without-Invocation-Info", "1")
+                .header("Origin", "https://music.yandex.ru");
             if !self.uid.is_empty() {
-                r = r.set("X-Yandex-Music-Multi-Auth-User-Id", &self.uid);
+                r = r.header("X-Yandex-Music-Multi-Auth-User-Id", &self.uid);
             }
         } else {
-            r = r.set("X-Yandex-Music-Client", "YandexMusicAndroid/24023621");
+            r = r.header("X-Yandex-Music-Client", "YandexMusicAndroid/24023621");
         }
         for (k, v) in query {
-            r = r.query(k, v);
+            r = r.query(&[(k, v)]);
         }
         r
     }
@@ -532,7 +546,7 @@ impl Api {
     fn result(&self, send: impl Fn() -> Sent) -> Result<Value> {
         let mut r = send();
         for secs in RETRY_429_SECS {
-            if !matches!(&r, Err(e) if matches!(**e, ureq::Error::Status(429, _))) {
+            if !matches!(&r, Ok(response) if response.status() == 429) {
                 break;
             }
             std::thread::sleep(Duration::from_secs(secs));
@@ -543,20 +557,16 @@ impl Api {
     }
 
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        self.result(|| self.req("GET", path, query).call().map_err(Box::new))
+        self.result(|| self.req("GET", path, query).send())
     }
 
     fn post_form(&self, path: &str, form: &[(&str, &str)]) -> Result<Value> {
-        self.result(|| {
-            self.req("POST", path, &[])
-                .send_form(form)
-                .map_err(Box::new)
-        })
+        self.result(|| self.req("POST", path, &[]).form(form).send())
     }
 
     /// POST with the parameters in the query and no body, as the website sends most changes.
     fn post_query(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        self.result(|| self.req("POST", path, query).call().map_err(Box::new))
+        self.result(|| self.req("POST", path, query).send())
     }
 
     /// A change: the website sends its parameters in the query, the mobile apps as a form.
@@ -569,11 +579,7 @@ impl Api {
     }
 
     fn post_json(&self, path: &str, query: &[(&str, &str)], body: Value) -> Result<Value> {
-        self.result(|| {
-            self.req("POST", path, query)
-                .send_json(body.clone())
-                .map_err(Box::new)
-        })
+        self.result(|| self.req("POST", path, query).json(&body).send())
     }
 
     // ---------------------------------------------------------------- account
@@ -951,10 +957,10 @@ impl Api {
     }
 
     /// POST to a wave session; the website marks it when «Меньше ИИ-музыки» is on.
-    fn rotor_req(&self, path: &str) -> ureq::Request {
+    fn rotor_req(&self, path: &str) -> reqwest::blocking::RequestBuilder {
         let r = self.req("POST", path, &[]);
         if self.web && self.less_ai {
-            r.set("X-Yandex-Music-AI-Content-Rate", "reduced")
+            r.header("X-Yandex-Music-AI-Content-Rate", "reduced")
         } else {
             r
         }
@@ -998,11 +1004,7 @@ impl Api {
         }
         let body = json!({"seeds": seeds, "includeTracksInResponse": true, "includeWaveModel": false, "interactive": true});
         let session = self
-            .result(|| {
-                self.rotor_req("/rotor/session/new")
-                    .send_json(body.clone())
-                    .map_err(Box::new)
-            })
+            .result(|| self.rotor_req("/rotor/session/new").json(&body).send())
             .and_then(|r| {
                 let id = r["radioSessionId"]
                     .as_str()
@@ -1032,8 +1034,8 @@ impl Api {
             Some(id) => {
                 let r = self.result(|| {
                     self.rotor_req(&format!("/rotor/session/{id}/tracks"))
-                        .send_json(json!({"queue": queue}))
-                        .map_err(Box::new)
+                        .json(&json!({"queue": queue}))
+                        .send()
                 })?;
                 Ok(Self::parse_batch(&r, Some(id.to_string())))
             }
@@ -1135,8 +1137,10 @@ impl Api {
         let mut bytes = Vec::new();
         self.agent
             .get(url)
-            .call()?
-            .into_reader()
+            .send()
+            .map_err(reqwest::Error::without_url)?
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)?
             .take(10 << 20)
             .read_to_end(&mut bytes)?;
         Ok(image::load_from_memory(&bytes)?)
@@ -1191,7 +1195,13 @@ impl Api {
         let info_url = best["downloadInfoUrl"]
             .as_str()
             .ok_or_else(|| anyhow!("нет downloadInfoUrl"))?;
-        let xml = self.agent.get(info_url).call()?.into_string()?;
+        let xml = self
+            .agent
+            .get(info_url)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::text)
+            .map_err(reqwest::Error::without_url)?;
         let tag = |name: &str| -> Result<String> {
             let open = format!("<{name}>");
             let close = format!("</{name}>");
@@ -1522,13 +1532,7 @@ mod tests {
 
     #[test]
     fn error_kinds() {
-        let refused = ureq::Response::new(
-            401,
-            "Unauthorized",
-            r#"{"error": {"name": "session-expired"}}"#,
-        )
-        .unwrap();
-        let e = handle(Err(Box::new(ureq::Error::Status(401, refused)))).unwrap_err();
+        let e = anyhow::Error::from(http_error(401, r#"{"error": {"name": "session-expired"}}"#));
         let a = ApiError::from_anyhow(&e);
         assert!(a.is_unauthorized());
         assert_eq!(
@@ -1538,11 +1542,7 @@ mod tests {
         // With what it happened in: the kind stays, the message tells both.
         let a = ApiError::from_anyhow(&e.context("плейлисты"));
         assert!(a.is_unauthorized() && a.to_string().starts_with("плейлисты: HTTP 401"));
-        let e = handle(Err(Box::new(ureq::Error::Status(
-            500,
-            ureq::Response::new(500, "Oops", "boom").unwrap(),
-        ))))
-        .unwrap_err();
+        let e = anyhow::Error::from(http_error(500, "boom"));
         assert_eq!(ApiError::from_anyhow(&e).kind, ErrorKind::Http(500));
         assert_eq!(
             ApiError::from_anyhow(&anyhow!("что-то")).kind,
@@ -1574,7 +1574,7 @@ mod tests {
     fn apis() -> [Api; 2] {
         let token = test_token();
         [false, true].map(|web| {
-            let mut api = Api::new(&token);
+            let mut api = Api::new(&token, None).unwrap();
             api.web = web;
             api.account_status().unwrap();
             api
@@ -1598,7 +1598,10 @@ mod tests {
     fn accounts() {
         let [mobile, web] = apis();
         let token = test_token();
-        let (mut m, mut w) = (Api::new(&token), Api::new(&token));
+        let (mut m, mut w) = (
+            Api::new(&token, None).unwrap(),
+            Api::new(&token, None).unwrap(),
+        );
         w.web = true;
         let (a, b) = (m.account_status().unwrap(), w.account_status().unwrap());
         assert_eq!((a.uid, a.login, a.has_plus), (b.uid, b.login, b.has_plus));
@@ -1975,10 +1978,12 @@ mod tests {
         let size = |q: &str| -> u64 {
             let r = api
                 .agent
-                .get(&api.track_url(ugc, q).unwrap())
-                .call()
+                .get(api.track_url(ugc, q).unwrap())
+                .send()
                 .unwrap();
-            r.header("Content-Length")
+            r.headers()
+                .get("Content-Length")
+                .and_then(|v| v.to_str().ok())
                 .and_then(|l| l.parse().ok())
                 .unwrap_or(0)
         };
@@ -2026,7 +2031,8 @@ mod tests {
     #[test]
     #[ignore]
     fn cover_download() {
-        let img = Api::new("x")
+        let img = Api::new("x", None)
+            .unwrap()
             .fetch_image(&cover_url(
                 "avatars.yandex.net/get-music-misc/34161/rotor-genre-pop-icon/%%",
             ))

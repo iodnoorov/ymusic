@@ -64,6 +64,10 @@ pub struct Settings {
     pub repeat: Repeat,
     /// Requests go to the API of the music.yandex.ru website instead of the mobile one.
     pub web_api: bool,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub yandex_interface: Option<String>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub lastfm_interface: Option<String>,
     #[serde(deserialize_with = "lenient")]
     pub output: Output,
     /// The header shows no login and no Plus badge.
@@ -93,6 +97,8 @@ impl Default for Settings {
             podcast_all: true,
             repeat: Repeat::Off,
             web_api: false,
+            yandex_interface: None,
+            lastfm_interface: None,
             output: Output::Auto,
             hide_account: false,
             remaining_time: false,
@@ -317,6 +323,20 @@ mod tests {
 
     /// The file keeps its format: an older config is read as it is, unknown values are defaults
     /// (not a broken config), and the settings are written under the same names.
+    #[test]
+    fn network_routes_survive_a_config_roundtrip() {
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.settings.yandex_interface, None);
+        assert_eq!(old.settings.lastfm_interface, None);
+        let config: Config =
+            serde_json::from_str(r#"{"yandex_interface":"br-work","lastfm_interface":"tun0"}"#)
+                .unwrap();
+        let saved = serde_json::to_string(&config).unwrap();
+        let loaded: Config = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.settings.yandex_interface.as_deref(), Some("br-work"));
+        assert_eq!(loaded.settings.lastfm_interface.as_deref(), Some("tun0"));
+    }
+
     #[test]
     fn settings_format() {
         use crate::app::{Art, Theme};

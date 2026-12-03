@@ -324,12 +324,14 @@ pub enum Setting {
     Autoplay,
     HideAccount,
     Lastfm,
+    YandexInterface,
+    LastfmInterface,
     About,
     Logout,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 20] = [
+    pub const ALL: [Setting; 22] = [
         Setting::Quality,
         Setting::Equalizer,
         Setting::Crossfade,
@@ -348,6 +350,8 @@ impl Setting {
         Setting::Ynison,
         Setting::Autoplay,
         Setting::Lastfm,
+        Setting::YandexInterface,
+        Setting::LastfmInterface,
         Setting::About,
         Setting::Logout,
     ];
@@ -543,6 +547,9 @@ pub struct App {
     /// What «Сейчас играет» shows above the track; covers are downloaded only for `Art::Cover`.
     pub art: Art,
     pub output: Output,
+    pub interfaces: Vec<String>,
+    pub yandex_interface: Option<String>,
+    pub lastfm_interface: Option<String>,
     /// The header shows no login and no Plus badge.
     pub hide_account: bool,
     /// The progress bar shows the time left instead of the track's length.
@@ -660,6 +667,9 @@ impl App {
             theme: Theme::default(),
             art: Art::Cover,
             output: Output::Auto,
+            interfaces: Vec::new(),
+            yandex_interface: None,
+            lastfm_interface: None,
             hide_account: false,
             remaining_time: false,
             show_audio_info: false,
@@ -725,7 +735,7 @@ impl App {
             name: "Tester".into(),
             has_plus: true,
         };
-        let mut api = Api::new("x");
+        let mut api = Api::new("x", None).unwrap();
         api.uid = "1".into();
         App::new(api, acc, 50)
     }
@@ -2427,6 +2437,16 @@ impl App {
                 Lastfm::Connecting { .. } => "подключение…".to_string(),
                 Lastfm::On(s) => s.name.clone(),
             },
+            Setting::YandexInterface => self
+                .yandex_interface
+                .as_deref()
+                .unwrap_or("Системный маршрут")
+                .into(),
+            Setting::LastfmInterface => self
+                .lastfm_interface
+                .as_deref()
+                .unwrap_or("Системный маршрут")
+                .into(),
             Setting::About | Setting::Logout => return None,
         })
     }
@@ -2533,6 +2553,19 @@ impl App {
                     self.set_status("Last.fm отключён");
                 }
             },
+            Setting::YandexInterface | Setting::LastfmInterface => {
+                let setting = if s == Setting::YandexInterface {
+                    &mut self.yandex_interface
+                } else {
+                    &mut self.lastfm_interface
+                };
+                let current = self
+                    .interfaces
+                    .iter()
+                    .position(|name| Some(name) == setting.as_ref());
+                let next = cycle(current.map_or(0, |i| i + 1), self.interfaces.len() + 1);
+                *setting = next.checked_sub(1).map(|i| self.interfaces[i].clone());
+            }
             Setting::About | Setting::Logout => {}
         }
     }
@@ -3091,6 +3124,30 @@ fn is_ctrl(key: &KeyEvent, c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_settings_select_routes_independently() {
+        use super::*;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut app = App::for_test();
+        app.interfaces = vec!["ethernet".into(), "vpn".into()];
+        app.modal = Some(Modal::Settings {
+            sel: Setting::YandexInterface.index(),
+        });
+        app.on_key(key(KeyCode::Right));
+        assert_eq!(app.yandex_interface.as_deref(), Some("ethernet"));
+        assert_eq!(app.lastfm_interface, None);
+
+        app.modal = Some(Modal::Settings {
+            sel: Setting::LastfmInterface.index(),
+        });
+        app.on_key(key(KeyCode::Left));
+        assert_eq!(app.lastfm_interface.as_deref(), Some("vpn"));
+        assert_eq!(app.yandex_interface.as_deref(), Some("ethernet"));
+
+        app.on_key(key(KeyCode::Right));
+        assert_eq!(app.lastfm_interface, None);
+    }
+
     /// Keys inside pop-up dialogs.
     #[test]
     fn modal_keys() {
@@ -3393,8 +3450,10 @@ mod tests {
             );
         }
 
-        // «О программе» opens from the settings and returns there.
-        app.on_key(key(KeyCode::Char('j')));
+        // Skip the two network settings, then open «О программе».
+        for _ in 0..3 {
+            app.on_key(key(KeyCode::Char('j')));
+        }
         app.on_key(key(KeyCode::Enter));
         assert!(app.show_about && app.modal.is_none());
         app.on_key(key(KeyCode::Char('x')));

@@ -31,19 +31,65 @@ pub fn auth_url() -> String {
     })
 }
 
-/// Interactive menu shown by `ymusic login` and on first start.
-pub fn interactive_login() -> Result<String> {
+pub enum LoginAction {
+    Token(String),
+    Interface,
+    Retry,
+}
+
+/// Interactive menu shown by `ymusic login` and when startup needs help.
+pub fn login_menu(interface: Option<&str>, can_retry: bool) -> Result<LoginAction> {
     println!("\n  \x1b[1;33mВход в Яндекс Музыку\x1b[0m\n");
-    println!("  1) Через браузер — откроется окно Яндекса, войдите, токен подхватится сам");
-    println!("  2) По токену     — вставить OAuth-токен\n");
-    let choice = prompt("  Выбор [1]: ")?;
+    println!("  1) Через браузер — токен подхватится автоматически");
+    println!("  2) По токену — вставить OAuth-токен");
+    println!(
+        "  3) Сетевой интерфейс — {}",
+        interface.unwrap_or("Системный маршрут")
+    );
+    if can_retry {
+        println!("  4) Повторить подключение");
+    }
+    println!("  0) Выйти\n");
+    let choice = prompt(if can_retry {
+        "  Выбор [4]: "
+    } else {
+        "  Выбор [1]: "
+    })?;
     match choice.trim() {
-        "" | "1" => browser_login().or_else(|e| {
-            println!("\n  \x1b[31mНе получилось войти через браузер:\x1b[0m {e:#}");
-            token_prompt()
-        }),
-        "2" => token_prompt(),
+        "3" => Ok(LoginAction::Interface),
+        "" | "4" if can_retry => Ok(LoginAction::Retry),
+        "" | "1" => browser_login()
+            .or_else(|e| {
+                println!("\n  \x1b[31mНе получилось войти через браузер:\x1b[0m {e:#}");
+                token_prompt()
+            })
+            .map(LoginAction::Token),
+        "2" => token_prompt().map(LoginAction::Token),
+        "0" => bail!("вход отменён"),
         other => bail!("неизвестный вариант: {other}"),
+    }
+}
+
+pub fn choose_interface() -> Result<Option<Option<String>>> {
+    let names = crate::network::interfaces();
+    println!("\n  1) Системный маршрут");
+    for (i, name) in names.iter().enumerate() {
+        println!("  {}) {name}", i + 2);
+    }
+    println!("  0) Назад");
+    let choice = prompt("  Сетевой интерфейс [0]: ")?;
+    match choice.trim() {
+        "" | "0" => Ok(None),
+        "1" => Ok(Some(None)),
+        number => {
+            let name = number
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| i.checked_sub(2))
+                .and_then(|i| names.get(i))
+                .context("неизвестный номер интерфейса")?;
+            Ok(Some(Some(name.clone())))
+        }
     }
 }
 
@@ -51,7 +97,9 @@ fn prompt(text: &str) -> Result<String> {
     print!("{text}");
     std::io::stdout().flush()?;
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
+    if std::io::stdin().lock().read_line(&mut line)? == 0 {
+        bail!("ввод завершён");
+    }
     Ok(line)
 }
 

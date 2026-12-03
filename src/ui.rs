@@ -2109,6 +2109,8 @@ fn setting_name(s: Setting) -> &'static str {
         Setting::Autoplay => "Автовоспроизведение",
         Setting::AudioInfo => "Показывать битрейт и кодек",
         Setting::Lastfm => "Last.fm",
+        Setting::YandexInterface => "Сеть Яндекс Музыки",
+        Setting::LastfmInterface => "Сеть Last.fm",
         Setting::About => "О программе",
         Setting::Logout => "Выйти из аккаунта",
     }
@@ -2149,6 +2151,9 @@ fn setting_note(app: &App, s: Setting) -> String {
             Lastfm::Connecting { .. } => "Разрешите доступ в браузере · Enter — отмена".into(),
             Lastfm::On(_) => "Скробблинг включён · Enter — отключить".into(),
         },
+        Setting::YandexInterface | Setting::LastfmInterface => {
+            "Применится при следующем запуске".into()
+        }
         Setting::About => "Версия и ссылки на проект".into(),
         Setting::Logout => "Токен будет удалён, программа закроется".into(),
     }

@@ -92,49 +92,54 @@ fn signature(params: &[(String, String)], secret: &str) -> String {
         .collect()
 }
 
+pub fn client(
+    interface: Option<&str>,
+) -> std::result::Result<reqwest::blocking::Client, reqwest::Error> {
+    crate::http_client(interface)
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("ymusic/", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
 /// A signed call of `method` (POST, the answer in JSON).
-fn call(method: &str, params: Vec<(String, String)>) -> Result<Value> {
-    let mut params = params;
+fn call(
+    client: &reqwest::blocking::Client,
+    method: &str,
+    mut params: Vec<(String, String)>,
+) -> Result<Value> {
     params.push(("method".into(), method.into()));
     params.push(("api_key".into(), KEY.into()));
     let sig = signature(&params, SECRET);
     params.push(("api_sig".into(), sig));
     params.push(("format".into(), "json".into()));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .user_agent(concat!("ymusic/", env!("CARGO_PKG_VERSION")))
-        .tls_config(crate::tls_config())
-        .build();
-    let form: Vec<(&str, &str)> = params
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let answer = match agent.post(API).send_form(&form) {
-        Ok(r) => r
-            .into_json::<Value>()
-            .map_err(|e| Error::new(0, format!("Last.fm: {e}")))?,
-        // Errors come with an error status and the same JSON.
-        Err(ureq::Error::Status(status, r)) => {
-            let body = r.into_string().unwrap_or_default();
-            match serde_json::from_str::<Value>(&body) {
-                Ok(v) => v,
-                Err(_) if status == 403 && xml_code(&body) == Some(11) => {
-                    return Err(Error {
-                        code: 11,
-                        message: BLOCKED.into(),
-                        blocked: true,
-                    });
-                }
-                Err(_) => {
-                    return Err(Error::new(
-                        xml_code(&body).unwrap_or(0),
-                        format!("Last.fm: HTTP {status}"),
-                    ));
-                }
+    let response = client
+        .post(API)
+        .form(&params)
+        .send()
+        .map_err(|e| Error::new(0, format!("Last.fm: {}", e.without_url())))?;
+    let status = response.status();
+    let answer = if status.is_success() {
+        response
+            .json::<Value>()
+            .map_err(|e| Error::new(0, format!("Last.fm: {}", e.without_url())))?
+    } else {
+        let body = response.text().unwrap_or_default();
+        match serde_json::from_str::<Value>(&body) {
+            Ok(v) => v,
+            Err(_) if status == 403 && xml_code(&body) == Some(11) => {
+                return Err(Error {
+                    code: 11,
+                    message: BLOCKED.into(),
+                    blocked: true,
+                });
+            }
+            Err(_) => {
+                return Err(Error::new(
+                    xml_code(&body).unwrap_or(0),
+                    format!("Last.fm: HTTP {}", status.as_u16()),
+                ));
             }
         }
-        Err(e) => return Err(Error::new(0, format!("Last.fm: {e}"))),
     };
     match answer["error"].as_u64() {
         Some(code) => {
@@ -156,8 +161,8 @@ fn param(k: &str, v: impl Into<String>) -> (String, String) {
 }
 
 /// A token for connecting: confirmed by the user at `auth_url`, then traded for a session.
-pub fn token() -> Result<String> {
-    let v = call("auth.getToken", Vec::new())?;
+pub fn token(client: &reqwest::blocking::Client) -> Result<String> {
+    let v = call(client, "auth.getToken", Vec::new())?;
     v["token"]
         .as_str()
         .map(String::from)
@@ -170,8 +175,8 @@ pub fn auth_url(token: &str) -> String {
 }
 
 /// The session for a confirmed token: (user name, session key). Error 14 until it is confirmed.
-pub fn session(token: &str) -> Result<(String, String)> {
-    let v = call("auth.getSession", vec![param("token", token)])?;
+pub fn session(client: &reqwest::blocking::Client, token: &str) -> Result<(String, String)> {
+    let v = call(client, "auth.getSession", vec![param("token", token)])?;
     let s = &v["session"];
     match (s["name"].as_str(), s["key"].as_str()) {
         (Some(name), Some(key)) => Ok((name.to_string(), key.to_string())),
@@ -192,14 +197,18 @@ fn track_params(t: &Scrobble, suffix: &str, params: &mut Vec<(String, String)>) 
 }
 
 /// Shows the track as playing now on the user's profile.
-pub fn now_playing(session: &str, t: &Scrobble) -> Result<()> {
+pub fn now_playing(client: &reqwest::blocking::Client, session: &str, t: &Scrobble) -> Result<()> {
     let mut params = vec![param("sk", session)];
     track_params(t, "", &mut params);
-    call("track.updateNowPlaying", params).map(drop)
+    call(client, "track.updateNowPlaying", params).map(drop)
 }
 
 /// Adds listened tracks to the user's history (at most `MAX_BATCH`).
-pub fn scrobble(session: &str, tracks: &[Scrobble]) -> Result<usize> {
+pub fn scrobble(
+    client: &reqwest::blocking::Client,
+    session: &str,
+    tracks: &[Scrobble],
+) -> Result<usize> {
     if tracks.is_empty() || tracks.len() > MAX_BATCH {
         return Err(Error::new(
             6,
@@ -215,7 +224,7 @@ pub fn scrobble(session: &str, tracks: &[Scrobble]) -> Result<usize> {
             t.timestamp.to_string(),
         ));
     }
-    let v = call("track.scrobble", params)?;
+    let v = call(client, "track.scrobble", params)?;
     scrobble_result(&v, tracks.len())
 }
 
@@ -283,9 +292,10 @@ mod tests {
     #[test]
     #[ignore]
     fn network_token() {
-        let t = token().unwrap();
+        let client = client(None).unwrap();
+        let t = token(&client).unwrap();
         assert!(!t.is_empty());
-        let e = session(&t).unwrap_err();
+        let e = session(&client, &t).unwrap_err();
         assert!(e.not_authorized(), "{e:?}");
     }
 
@@ -309,7 +319,12 @@ mod tests {
             duration: 100,
             timestamp: 1,
         };
-        assert_eq!(scrobble("unused", &vec![t; 51]).unwrap_err().code, 6);
+        assert_eq!(
+            scrobble(&client(None).unwrap(), "unused", &vec![t; 51])
+                .unwrap_err()
+                .code,
+            6
+        );
     }
 
     #[test]

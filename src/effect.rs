@@ -151,7 +151,7 @@ fn text(e: anyhow::Error) -> ApiError {
 
 impl Task {
     /// Does the work; `send` takes what comes back.
-    pub fn run(self, api: &Api, send: impl Fn(Msg)) {
+    pub fn run(self, api: &Api, lastfm: &reqwest::blocking::Client, send: impl Fn(Msg)) {
         let msg = match self {
             Task::Podcast(task) => Msg::Podcasts(task.run(api)),
             Task::Liked => {
@@ -407,14 +407,14 @@ impl Task {
             },
             Task::LastfmToken { req } => Msg::LastfmToken {
                 req,
-                result: lastfm::token(),
+                result: lastfm::token(lastfm),
             },
             Task::LastfmSession(token) => Msg::LastfmSession {
-                result: lastfm::session(&token),
+                result: lastfm::session(lastfm, &token),
                 token,
             },
             Task::LastfmNowPlaying { session, track } => {
-                let result = lastfm::now_playing(&session, &track);
+                let result = lastfm::now_playing(lastfm, &session, &track);
                 Msg::LastfmSent {
                     session,
                     req: None,
@@ -426,7 +426,7 @@ impl Task {
                 req,
                 tracks,
             } => {
-                let result = lastfm::scrobble(&session, &tracks);
+                let result = lastfm::scrobble(lastfm, &session, &tracks);
                 Msg::LastfmSent {
                     session,
                     req: Some(req),
@@ -647,16 +647,18 @@ pub struct Runtime {
     pub player: Player,
     tx: Sender<Msg>,
     pool: Pool,
+    lastfm: reqwest::blocking::Client,
     /// The app's track generation, as of the last `run`.
     generation: Arc<AtomicU64>,
 }
 
 impl Runtime {
-    pub fn new(player: Player, tx: Sender<Msg>) -> Runtime {
+    pub fn new(player: Player, tx: Sender<Msg>, lastfm: reqwest::blocking::Client) -> Runtime {
         Runtime {
             player,
             tx,
             pool: Pool::new(WORKERS, WORKERS - 1),
+            lastfm,
             generation: Arc::default(),
         }
     }
@@ -672,11 +674,12 @@ impl Runtime {
                     let (api, tx) = (api.clone(), self.tx.clone());
                     let (urgent, current) = (task.urgent(), self.generation.clone());
                     let rejected = task.rejected();
+                    let lastfm = self.lastfm.clone();
                     let accepted = self.pool.run(urgent, move || {
                         if task.stale(current.load(Ordering::Relaxed)) {
                             return;
                         }
-                        task.run(&api, |m| {
+                        task.run(&api, &lastfm, |m| {
                             let _ = tx.send(m);
                         });
                     });
