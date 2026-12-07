@@ -19,3 +19,6 @@ For frame `i`, left/right samples are `(i * step) % modulus - offset`, with step
 16-bit modulus/offset are 60001/30000, 24-bit are 6000001/3000000. They were encoded from
 signed little-endian PCM by ffmpeg with `-c:a flac`; MP4 additionally uses
 `-strict -2 -movflags +faststart -f mp4`. No music recordings are included.
+
+`aac-adts.aac` contains the first 0.12 s of the synthetic AAC-LC signal for the export test.
+It was remuxed from `aac-lc.m4a` with `ffmpeg -i aac-lc.m4a -t 0.12 -map 0:a:0 -c copy -f adts aac-adts.aac`.

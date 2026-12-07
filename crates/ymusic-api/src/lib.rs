@@ -6,7 +6,7 @@ pub use podcast::{Podcast, PodcastProgress, StreamProgress, TrackKind};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -354,10 +354,7 @@ pub fn tls_config() -> Arc<rustls::ClientConfig> {
             };
             // Unreadable or broken system certificates are skipped: the built-in ones remain.
             roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .expect("протоколы TLS по умолчанию")
+            let config = rustls::ClientConfig::builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth();
             Arc::new(config)
@@ -488,7 +485,7 @@ fn http_client(interface: Option<&str>) -> reqwest::blocking::ClientBuilder {
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::limited(5))
         .no_proxy()
-        .use_preconfigured_tls((*tls_config()).clone());
+        .tls_backend_preconfigured((*tls_config()).clone());
     match interface {
         Some(interface) => builder.interface(interface),
         None => builder,
@@ -1130,6 +1127,35 @@ impl Api {
     }
 
     // ---------------------------------------------------------------- streaming
+
+    /// Copies the complete CDN response using the configured network interface.
+    pub fn download_audio(&self, url: &str, output: &mut impl std::io::Write) -> Result<()> {
+        let response = self
+            .agent
+            .get(url)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .map_err(reqwest::Error::without_url)?
+            .error_for_status()
+            .map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "неполный ответ CDN"
+        );
+        use std::io::Read;
+        const MAX_BYTES: u64 = 512 << 20;
+        let length = response.content_length();
+        let copied = std::io::copy(&mut response.take(MAX_BYTES + 1), output)?;
+        anyhow::ensure!(
+            copied > 0 && copied <= MAX_BYTES,
+            "недопустимый размер аудиофайла"
+        );
+        anyhow::ensure!(
+            length.is_none_or(|length| length == copied),
+            "неполный аудиофайл"
+        );
+        Ok(())
+    }
 
     /// Downloads and decodes an image (album cover).
     pub fn fetch_image(&self, url: &str) -> Result<image::DynamicImage> {

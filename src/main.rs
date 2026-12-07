@@ -3,6 +3,7 @@ mod auth;
 mod clipboard;
 mod config;
 mod effect;
+mod export;
 mod input;
 mod keymap;
 mod media;
@@ -19,6 +20,7 @@ use ymusic_player::eq;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use config::Config;
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::execute;
 use std::io::IsTerminal;
@@ -170,6 +172,7 @@ fn main() -> Result<()> {
     app.hide_account = s.hide_account;
     app.remaining_time = s.remaining_time;
     app.show_audio_info = s.show_audio_info;
+    app.download_dir = s.download_dir.clone();
     app.ynison.autoplay = s.autoplay;
     app.set_ynison(s.ynison);
     if let Some(session) = &s.lastfm {
@@ -218,7 +221,8 @@ fn main() -> Result<()> {
     // Pasted text arrives as one event instead of a stream of hotkeys.
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     // Must run after entering the alternate screen and before reading events.
-    app.picker = Some(query_picker());
+    use ratatui_image::picker::Picker;
+    app.picker = Some(Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks()));
     // Keys are read here rather than by crossterm (it drops the physical key the terminal tells),
     // in a thread of their own: they come as messages like everything else.
     input::Reader::new().spawn(move |i| {
@@ -226,7 +230,7 @@ fn main() -> Result<()> {
     });
     // A terminal that does not know a query may print part of it (Apple's Terminal shows the
     // kitty graphics one as text), and the first frame only writes cells that are not blank.
-    terminal.clear()?;
+    clear_screen(&mut terminal)?;
     let mut kitty = false;
     let mut title = title::Title::start();
     // Media keys and desktop player widgets; their commands come back as messages.
@@ -246,7 +250,7 @@ fn main() -> Result<()> {
             if std::mem::take(&mut app.clear_images) {
                 delete_images(app.picker.as_ref());
                 // Full redraw: the screen is erased, which also removes sixel images.
-                terminal.clear()?;
+                clear_screen(&mut terminal)?;
                 dirty = true;
             }
             let frame = Duration::from_millis(match () {
@@ -422,25 +426,12 @@ fn main() -> Result<()> {
     }
 }
 
-/// Asks the terminal which image protocol it supports. ratatui-image reads the answer in its own
-/// thread, which keeps reading stdin until the final status reply arrives, swallowing key presses
-/// meanwhile; after a 1 s timeout it falls back to halfblocks but leaves that thread running.
-/// Inside tmux the query goes through passthrough, so without an attached client (or with an outer
-/// terminal that does not answer) the reply never comes. Then the status is requested directly:
-/// the nearest terminal (tmux itself) answers and the thread ends. If the thread is already gone,
-/// crossterm drops the extra reply.
-fn query_picker() -> ratatui_image::picker::Picker {
-    use std::io::Write;
-    let start = Instant::now();
-    let picker = ratatui_image::picker::Picker::from_query_stdio()
-        .unwrap_or_else(|_| ratatui_image::picker::Picker::from_fontsize((8, 16)));
-    if start.elapsed() >= Duration::from_millis(900) {
-        let mut out = std::io::stdout();
-        let _ = out.write_all(b"\x1b[5n").and_then(|()| out.flush());
-        // Let the reply reach that thread before the event loop starts reading stdin.
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    picker
+/// Clears the fullscreen viewport without asking for the cursor position on stdin.
+fn clear_screen(terminal: &mut ratatui::DefaultTerminal) -> std::io::Result<()> {
+    terminal.backend_mut().clear()?;
+    terminal.current_buffer_mut().reset();
+    terminal.swap_buffers();
+    Ok(())
 }
 
 /// Removes the images from the terminal: with the kitty protocol an image stays on screen until it
@@ -499,6 +490,7 @@ fn settings_of(app: &app::App, saved: &config::Settings, run: RunOnly) -> config
         hide_account: app.hide_account,
         remaining_time: app.remaining_time,
         show_audio_info: app.show_audio_info,
+        download_dir: app.download_dir.clone(),
         ynison: app.ynison.enabled,
         autoplay: app.ynison.autoplay,
         ynison_device_id: saved.ynison_device_id.clone(),

@@ -11,6 +11,7 @@ pub enum Action {
     Help,
     Settings,
     PlayPause,
+    SaveTrack,
     YnisonTakeover,
     YnisonDevices,
     Next,
@@ -168,6 +169,11 @@ pub const ROWS: &[Row] = &[
         ],
     ),
     row(Section::Playback, "без звука", &[(C('m'), A::Mute)]),
+    row(
+        Section::Playback,
+        "сохранить текущий трек",
+        &[(C('D'), A::SaveTrack)],
+    ),
     row(
         Section::Playback,
         "повтор: очередь / трек / выкл",

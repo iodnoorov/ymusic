@@ -75,6 +75,8 @@ pub struct Settings {
     /// The progress bar shows the time left instead of the track's length.
     pub remaining_time: bool,
     pub show_audio_info: bool,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub download_dir: Option<PathBuf>,
     pub ynison: bool,
     pub autoplay: bool,
     pub ynison_device_id: String,
@@ -103,6 +105,7 @@ impl Default for Settings {
             hide_account: false,
             remaining_time: false,
             show_audio_info: false,
+            download_dir: None,
             ynison: false,
             autoplay: false,
             ynison_device_id: String::new(),

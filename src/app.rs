@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 pub enum Msg {
     Player(PlayerEvent),
+    TrackSaved(Result<std::path::PathBuf, String>),
     Ynison {
         epoch: u64,
         event: crate::ynison::Event,
@@ -555,6 +556,8 @@ pub struct App {
     /// The progress bar shows the time left instead of the track's length.
     pub remaining_time: bool,
     pub show_audio_info: bool,
+    pub download_dir: Option<std::path::PathBuf>,
+    saving_track: bool,
     pub ynison: ynison::Sync,
     pub lastfm: Lastfm,
     scrobbles: ScrobbleQueue,
@@ -673,6 +676,8 @@ impl App {
             hide_account: false,
             remaining_time: false,
             show_audio_info: false,
+            download_dir: None,
+            saving_track: false,
             ynison: ynison::Sync::default(),
             lastfm: Lastfm::Off,
             scrobbles: ScrobbleQueue::default(),
@@ -1614,11 +1619,40 @@ impl App {
 
     // ------------------------------------------------------------ messages
 
+    fn save_track(&mut self) {
+        if self.saving_track {
+            self.set_status("Трек уже сохраняется");
+            return;
+        }
+        let Some(track) = self.current().filter(|track| track.is_music()).cloned() else {
+            self.set_error("Нет текущего музыкального трека");
+            return;
+        };
+        let Some(stream) = self.audio_info.clone() else {
+            self.set_error("Аудиопоток ещё недоступен");
+            return;
+        };
+        self.saving_track = true;
+        self.set_status("Сохраняю трек…");
+        self.task(Task::SaveTrack {
+            track,
+            stream,
+            directory: self.download_dir.clone(),
+        });
+    }
+
     pub fn on_msg(&mut self, msg: Msg) {
         if msg.error().is_some_and(ApiError::is_unauthorized) {
             self.unauthorized = true;
         }
         match msg {
+            Msg::TrackSaved(result) => {
+                self.saving_track = false;
+                match result {
+                    Ok(path) => self.set_status(format!("Трек сохранён: {}", path.display())),
+                    Err(error) => self.set_error(format!("Не удалось сохранить трек: {error}")),
+                }
+            }
             Msg::Ynison { epoch, event } => self.on_ynison(epoch, event),
             Msg::Podcasts(msg) => self.on_podcast_msg(msg),
             Msg::Remote(r) => self.on_remote(r),
@@ -2117,6 +2151,7 @@ impl App {
             Action::Help => self.show_help = true,
             Action::Settings => self.modal = Some(Modal::Settings { sel: 0 }),
             Action::PlayPause => self.toggle_playback(),
+            Action::SaveTrack => self.save_track(),
             Action::YnisonTakeover => self.take_over_ynison(),
             Action::YnisonDevices => self.open_ynison_devices(),
             Action::Next => self.next(End::Skip),
@@ -3381,7 +3416,7 @@ mod tests {
         app.on_key(key(KeyCode::Right));
         assert!(app.art == Art::Spectrum && app.clear_images);
         assert_eq!(app.take_player(), ["spectrum true"]);
-        app.picker = Some(Picker::from_fontsize((8, 16)));
+        app.picker = Some(Picker::halfblocks());
         app.load_cover(Some("http://x/cover".into()));
         assert!(app.covers_loading.is_empty());
         app.on_key(key(KeyCode::Right));
@@ -3488,7 +3523,7 @@ mod tests {
     fn cover_cleared() {
         use super::*;
         let mut app = App::for_test();
-        app.picker = Some(Picker::from_fontsize((8, 16)));
+        app.picker = Some(Picker::halfblocks());
         let t = |id: &str, cover: Option<&str>| Track {
             kind: crate::api::TrackKind::Music,
             progress: None,
@@ -3735,6 +3770,39 @@ mod tests {
             result: Ok(info("mp3", 192)),
         });
         assert!(app.audio_info.is_none() && app.preload_audio_info.is_none());
+    }
+
+    #[test]
+    fn save_hotkey_uses_current_stream_and_allows_retry_after_failure() {
+        use super::*;
+        let mut app = App::for_test();
+        let track = Track::from_json(&json!({"id": "42", "title": "Песня"})).unwrap();
+        app.play_list("test", PlayContext::new("playlist", "1:3"), vec![track], 0);
+        app.take_effects();
+        app.on_key(KeyCode::Char('D'));
+        assert!(app.status_error);
+        assert!(app.take_effects().is_empty());
+
+        app.on_msg(Msg::Url {
+            generation: app.generation,
+            result: Ok(crate::api::FileInfo {
+                url: "http://example.test/stream".into(),
+                codec: "mp3".into(),
+                ..Default::default()
+            }),
+        });
+        app.take_effects();
+        app.on_key(KeyCode::Char('D'));
+        app.on_key(KeyCode::Char('D'));
+        let effects = app.take_effects();
+        assert_eq!(effects.len(), 1);
+        assert!(matches!(&effects[0], Effect::Task(task) if matches!(
+            task.as_ref(), Task::SaveTrack { track, stream, .. }
+                if track.id == "42" && stream.url == "http://example.test/stream"
+        )));
+        app.on_msg(Msg::TrackSaved(Err("пример ошибки".into())));
+        app.on_key(KeyCode::Char('D'));
+        assert_eq!(app.take_effects().len(), 1);
     }
 
     /// Preload state machine.

@@ -433,7 +433,7 @@ fn run(
         .timeout(io_timeout)
         .redirect(reqwest::redirect::Policy::limited(5))
         .no_proxy()
-        .use_preconfigured_tls((*tls).clone());
+        .tls_backend_preconfigured((*tls).clone());
     if let Some(interface) = interface {
         builder = builder.interface(interface);
     }
@@ -621,11 +621,8 @@ pub(crate) mod tests {
     use symphonia::core::io::MediaSource;
 
     pub fn tls() -> Arc<rustls::ClientConfig> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
         Arc::new(
-            rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .unwrap()
+            rustls::ClientConfig::builder()
                 .with_root_certificates(rustls::RootCertStore::empty())
                 .with_no_client_auth(),
         )

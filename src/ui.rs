@@ -6,15 +6,16 @@ use crate::app::{
 };
 use crate::keymap::{self, Action, Action as A, Section};
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Borders, Cell, Clear, HighlightSpacing, List, ListItem, Padding, Paragraph,
     Row, Table, TableState, Wrap,
 };
 use ratatui_image::{FilterType, Resize, StatefulImage};
+use std::num::NonZeroU16;
 
 // ---------------------------------------------------------------- theme
 
@@ -509,7 +510,10 @@ fn draw_now_playing(f: &mut Frame, app: &mut App, area: Rect) {
 /// track info below it.
 fn art_layout(app: &App, inner: Rect) -> (Rect, Rect) {
     // Square: cell aspect ratio comes from the terminal font size.
-    let (fw, fh) = app.picker.as_ref().map_or((1, 2), |p| p.font_size());
+    let (fw, fh) = app.picker.as_ref().map_or((1, 2), |p| {
+        let size = p.font_size();
+        (size.width, size.height)
+    });
     let ratio = f64::from(fh.max(1)) / f64::from(fw.max(1));
     let mut cover_h = (inner.height * 45 / 100).min(inner.height.saturating_sub(9));
     let mut cover_w = (f64::from(cover_h) * ratio).round() as u16;
@@ -2001,15 +2005,13 @@ pub const AUR_BIN_URL: &str = "https://aur.archlinux.org/packages/ymusic-cli-bin
 
 /// Renders `text` as a clickable link (OSC 8) in one line starting at `x`, `y`.
 fn render_link(buf: &mut Buffer, x: u16, y: u16, text: &str, url: &str, style: Style) {
-    buf.set_string(x, y, text, style);
-    // The escape sequence is counted as two cells wide by ratatui, so the link is written in
-    // two-character chunks (the same workaround as in ratatui's hyperlink example).
-    let chars: Vec<char> = text.chars().collect();
-    for (n, pair) in chars.chunks(2).enumerate() {
-        let s: String = pair.iter().collect();
-        if let Some(cell) = buf.cell_mut((x + n as u16 * 2, y)) {
-            cell.set_symbol(&format!("\x1b]8;;{url}\x07{s}\x1b]8;;\x07"));
-        }
+    let Some(width) = NonZeroU16::new(Span::raw(text).width() as u16) else {
+        return;
+    };
+    if let Some(cell) = buf.cell_mut((x, y)) {
+        cell.set_symbol(&format!("\x1b]8;;{url}\x07{text}\x1b]8;;\x07"))
+            .set_style(style)
+            .set_diff_option(CellDiffOption::ForcedWidth(width));
     }
 }
 
@@ -2853,7 +2855,7 @@ mod tests {
     fn cover_retransmit() {
         use ratatui_image::picker::{Picker, ProtocolType};
         let mut app = App::for_test();
-        let mut picker = Picker::from_fontsize((10, 20));
+        let mut picker = Picker::halfblocks();
         picker.set_protocol_type(ProtocolType::Kitty);
         app.picker = Some(picker);
         let track = |id: &str| Track {
@@ -2912,7 +2914,7 @@ mod tests {
             ProtocolType::Halfblocks,
             ProtocolType::Kitty,
         ] {
-            let mut picker = Picker::from_fontsize((10, 20));
+            let mut picker = Picker::halfblocks();
             picker.set_protocol_type(proto);
             app.covers = vec![(url.clone(), img.clone())];
             app.picker = Some(picker);

@@ -67,6 +67,11 @@ pub enum Task {
         quality: &'static str,
     },
     Cover(String),
+    SaveTrack {
+        track: Track,
+        stream: crate::api::FileInfo,
+        directory: Option<std::path::PathBuf>,
+    },
     SetLike {
         track: Track,
         like: bool,
@@ -236,6 +241,14 @@ impl Task {
                     result,
                 }
             }
+            Task::SaveTrack {
+                track,
+                stream,
+                directory,
+            } => Msg::TrackSaved(
+                crate::export::save(api, &track, &stream, directory)
+                    .map_err(|error| format!("{error:#}")),
+            ),
             Task::Cover(url) => {
                 let result = api.fetch_image(&url).map_err(text);
                 Msg::Cover { url, result }
@@ -572,6 +585,7 @@ impl Task {
                 id: track.id.clone(),
                 result: Err(error()),
             },
+            Task::SaveTrack { .. } => Msg::TrackSaved(Err(error().to_string())),
             Task::Cover(url) => Msg::Cover {
                 url: url.clone(),
                 result: Err(error()),

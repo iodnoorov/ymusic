@@ -586,7 +586,7 @@ fn ws_connect(url: &str, child: &mut Child, deadline: Instant) -> Result<Ws> {
 }
 
 fn ws_send(ws: &mut Ws, v: Value) -> Result<()> {
-    ws.send(Message::Text(v.to_string()))?;
+    ws.send(Message::text(v.to_string()))?;
     Ok(())
 }
 

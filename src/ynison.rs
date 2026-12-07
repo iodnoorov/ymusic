@@ -290,7 +290,7 @@ fn connect(id: &Identity, volume: f64) -> Result<Socket> {
     let empty = json!({"device_id":id.device,"version":0,"timestamp_ms":0});
     let state = json!({"player_queue":{"current_playable_index":-1,"entity_id":"","entity_type":"VARIOUS","playable_list":[],"options":{"repeat_mode":"NONE"},"entity_context":"BASED_ON_ENTITY_BY_DEFAULT","version":empty},"status":{"duration_ms":0,"paused":true,"playback_speed":1,"progress_ms":0,"version":empty}});
     let full = json!({"player_state":state,"device":{"volume":volume,"capabilities":{"can_be_player":true,"can_be_remote_controller":true,"volume_granularity":100},"info":{"device_id":id.device,"type":"WEB","title":device_title(),"app_name":"ymusic","app_version":env!("CARGO_PKG_VERSION")},"volume_info":{"volume":volume,"version":null},"is_shadow":false},"is_currently_active":false});
-    ws.send(Message::Text(json!({"update_full_state":full,"rid":crate::api::random_uuid(),"player_action_timestamp_ms":0,"activity_interception_type":"DO_NOT_INTERCEPT_BY_DEFAULT"}).to_string()))?;
+    ws.send(Message::text(json!({"update_full_state":full,"rid":crate::api::random_uuid(),"player_action_timestamp_ms":0,"activity_interception_type":"DO_NOT_INTERCEPT_BY_DEFAULT"}).to_string()))?;
     match ws.get_ref() {
         MaybeTlsStream::Rustls(t) => t
             .get_ref()
@@ -512,7 +512,7 @@ fn publish(
             false,
         )
     };
-    ws.send(Message::Text(msg.to_string()))?;
+    ws.send(Message::text(msg.to_string()))?;
     Ok(())
 }
 fn devices(frame: &Value) -> Vec<Device> {
@@ -739,7 +739,7 @@ fn worker(
                         json!({"device_id":id.device,"volume_info":{"volume":current.volume,"version":version(&id.device)}}),
                         false,
                     );
-                    ws.send(Message::Text(msg.to_string()))?;
+                    ws.send(Message::text(msg.to_string()))?;
                     volume = current.volume;
                 }
                 if current.shutdown {
@@ -771,7 +771,7 @@ fn worker(
                             control_message(frame, &id.device, phone, &command.control)
                         });
                     if let Some(message) = message {
-                        ws.send(Message::Text(message.to_string()))?;
+                        ws.send(Message::text(message.to_string()))?;
                         command_ack = Some((
                             message["rid"].as_str().unwrap().to_owned(),
                             Instant::now() + Duration::from_secs(2),
