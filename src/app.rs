@@ -27,6 +27,7 @@ use ratatui::widgets::{ListState, TableState};
 use ratatui_image::{picker::Picker, protocol::StatefulProtocol};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub enum Msg {
@@ -281,6 +282,9 @@ pub enum Modal {
     OpenLink {
         input: String,
     },
+    DownloadDir {
+        input: String,
+    },
     /// Settings window; `sel` is an index into `Setting::ALL`.
     Settings {
         sel: usize,
@@ -321,6 +325,7 @@ pub enum Setting {
     Theme,
     RemainingTime,
     AudioInfo,
+    DownloadDir,
     Ynison,
     Autoplay,
     HideAccount,
@@ -332,7 +337,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 22] = [
+    pub const ALL: [Setting; 23] = [
         Setting::Quality,
         Setting::Equalizer,
         Setting::Crossfade,
@@ -347,6 +352,7 @@ impl Setting {
         Setting::Theme,
         Setting::RemainingTime,
         Setting::AudioInfo,
+        Setting::DownloadDir,
         Setting::HideAccount,
         Setting::Ynison,
         Setting::Autoplay,
@@ -556,7 +562,7 @@ pub struct App {
     /// The progress bar shows the time left instead of the track's length.
     pub remaining_time: bool,
     pub show_audio_info: bool,
-    pub download_dir: Option<std::path::PathBuf>,
+    pub download_dir: Option<PathBuf>,
     saving_track: bool,
     pub ynison: ynison::Sync,
     pub lastfm: Lastfm,
@@ -812,7 +818,12 @@ impl App {
             || self.podcasts.open.as_ref().is_some_and(|o| o.loading)
             || matches!(
                 self.modal,
-                Some(Modal::Rename { .. } | Modal::NewPlaylist { .. } | Modal::OpenLink { .. })
+                Some(
+                    Modal::Rename { .. }
+                        | Modal::NewPlaylist { .. }
+                        | Modal::OpenLink { .. }
+                        | Modal::DownloadDir { .. }
+                )
             )
             || self.search.loading()
             || self.likes.loading()
@@ -2072,6 +2083,10 @@ impl App {
     /// Text pasted into the terminal: it goes into the open text field as is, and a Yandex Music
     /// link pasted on the main screen opens «Играть по ссылке» instead of acting as hotkeys.
     pub fn on_paste(&mut self, text: &str) {
+        if let Some(Modal::DownloadDir { input }) = &mut self.modal {
+            input.extend(text.chars().filter(|c| !c.is_control()));
+            return;
+        }
         let text: String = text.trim().chars().filter(|c| !c.is_control()).collect();
         match &mut self.modal {
             Some(
@@ -2460,6 +2475,10 @@ impl App {
                 "выкл"
             }
             .to_string(),
+            Setting::DownloadDir => self.download_dir.as_deref().map_or_else(
+                || "~/Music/ymusic".into(),
+                |path| path.display().to_string(),
+            ),
             Setting::RemainingTime => if self.remaining_time {
                 "вкл"
             } else {
@@ -2601,7 +2620,7 @@ impl App {
                 let next = cycle(current.map_or(0, |i| i + 1), self.interfaces.len() + 1);
                 *setting = next.checked_sub(1).map(|i| self.interfaces[i].clone());
             }
-            Setting::About | Setting::Logout => {}
+            Setting::DownloadDir | Setting::About | Setting::Logout => {}
         }
     }
 
@@ -2846,7 +2865,10 @@ impl App {
         let key = press.typed;
         // Text input gets characters as typed; elsewhere keys go by the physical key.
         let code = match &modal {
-            Modal::Rename { .. } | Modal::NewPlaylist { .. } | Modal::OpenLink { .. } => key.code,
+            Modal::Rename { .. }
+            | Modal::NewPlaylist { .. }
+            | Modal::OpenLink { .. }
+            | Modal::DownloadDir { .. } => key.code,
             _ => press.hotkey.code,
         };
         let clear = is_ctrl(&press.hotkey, 'u');
@@ -2917,6 +2939,14 @@ impl App {
                     KeyCode::Left | KeyCode::Char('h') => self.change_setting(row, -1),
                     KeyCode::Right | KeyCode::Char('l') => self.change_setting(row, 1),
                     KeyCode::Enter => match row {
+                        Setting::DownloadDir => {
+                            let input = self
+                                .download_dir
+                                .as_deref()
+                                .map_or_else(String::new, |path| path.display().to_string());
+                            self.modal = Some(Modal::DownloadDir { input });
+                            return;
+                        }
                         Setting::About => {
                             self.show_about = true;
                             self.about_from_settings = true;
@@ -2931,6 +2961,33 @@ impl App {
                     _ => {}
                 }
                 self.modal = Some(Modal::Settings { sel });
+            }
+            Modal::DownloadDir { mut input } => {
+                match code {
+                    KeyCode::Esc => {}
+                    KeyCode::Enter => {
+                        if let Err(error) = self.set_download_dir(&input) {
+                            self.set_error(error);
+                            self.modal = Some(Modal::DownloadDir { input });
+                            return;
+                        }
+                    }
+                    _ => {
+                        match code {
+                            KeyCode::Backspace => {
+                                input.pop();
+                            }
+                            _ if clear => input.clear(),
+                            KeyCode::Char(c) if is_typed(&key) => input.push(c),
+                            _ => {}
+                        }
+                        self.modal = Some(Modal::DownloadDir { input });
+                        return;
+                    }
+                }
+                self.modal = Some(Modal::Settings {
+                    sel: Setting::DownloadDir.index(),
+                });
             }
             Modal::ConfirmLogout => {
                 if code == KeyCode::Enter {
@@ -3013,6 +3070,36 @@ impl App {
                 _ => self.modal = Some(Modal::OpenLink { input }),
             },
         }
+    }
+
+    fn set_download_dir(&mut self, input: &str) -> Result<(), &'static str> {
+        let path = Path::new(input);
+        let directory = if input.is_empty() {
+            None
+        } else if self
+            .download_dir
+            .as_ref()
+            .is_some_and(|path| path.to_string_lossy() == input)
+        {
+            return Ok(());
+        } else if path.is_absolute() {
+            Some(path.to_path_buf())
+        } else if let Ok(suffix) = path.strip_prefix("~") {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .ok_or("Домашняя папка недоступна · введите абсолютный путь")?;
+            Some(if suffix.as_os_str().is_empty() {
+                home
+            } else {
+                home.join(suffix)
+            })
+        } else {
+            return Err("Введите абсолютный путь или путь через ~/");
+        };
+        self.download_dir = directory;
+        self.set_status("Папка сохранения обновлена");
+        Ok(())
     }
 
     /// Loads the selected playlist and plays it (in order or shuffled).
@@ -3468,6 +3555,8 @@ mod tests {
         );
         app.on_key(key(KeyCode::Left));
         assert!(!app.show_audio_info);
+        // Skip the download directory editor, which is covered separately.
+        app.on_key(key(KeyCode::Char('j')));
         // «Скрыть аккаунт».
         app.on_key(key(KeyCode::Char('j')));
         // Skip the two Ynison settings; their behavior is covered separately.
@@ -3792,17 +3881,55 @@ mod tests {
             }),
         });
         app.take_effects();
+        let sel = Setting::DownloadDir.index();
+        app.modal = Some(Modal::Settings { sel });
+        app.on_key(KeyCode::Enter);
+        app.on_paste("/tmp/Музыка ymusic");
+        app.on_key(KeyCode::Enter);
+        assert!(matches!(app.modal, Some(Modal::Settings { sel: row }) if row == sel));
+        app.on_key(KeyCode::Esc);
         app.on_key(KeyCode::Char('D'));
         app.on_key(KeyCode::Char('D'));
         let effects = app.take_effects();
         assert_eq!(effects.len(), 1);
         assert!(matches!(&effects[0], Effect::Task(task) if matches!(
-            task.as_ref(), Task::SaveTrack { track, stream, .. }
+            task.as_ref(), Task::SaveTrack { track, stream, directory: Some(directory) }
                 if track.id == "42" && stream.url == "http://example.test/stream"
+                    && directory == Path::new("/tmp/Музыка ymusic")
         )));
         app.on_msg(Msg::TrackSaved(Err("пример ошибки".into())));
         app.on_key(KeyCode::Char('D'));
         assert_eq!(app.take_effects().len(), 1);
+    }
+
+    #[test]
+    fn download_directory_can_be_cancelled_or_reset() {
+        use super::*;
+        let mut app = App::for_test();
+        let previous = PathBuf::from("/tmp/old");
+        app.download_dir = Some(previous.clone());
+        app.modal = Some(Modal::Settings {
+            sel: Setting::DownloadDir.index(),
+        });
+        let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+
+        app.on_key(KeyCode::Enter);
+        assert!(matches!(&app.modal, Some(Modal::DownloadDir { input }) if input == "/tmp/old"));
+        app.on_key(clear);
+        app.on_paste("relative/path");
+        app.on_key(KeyCode::Enter);
+        assert!(app.status_error);
+        assert!(matches!(app.modal, Some(Modal::DownloadDir { .. })));
+        app.on_key(KeyCode::Esc);
+        assert_eq!(app.download_dir.as_ref(), Some(&previous));
+
+        app.on_key(KeyCode::Enter);
+        app.on_key(clear);
+        app.on_key(KeyCode::Enter);
+        assert_eq!(app.download_dir, None);
+        assert!(
+            matches!(app.modal, Some(Modal::Settings { sel }) if sel == Setting::DownloadDir.index())
+        );
     }
 
     /// Preload state machine.

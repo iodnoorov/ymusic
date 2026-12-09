@@ -1743,7 +1743,7 @@ fn draw_hints(f: &mut Frame, app: &App, area: Rect) {
                 Modal::ConfirmRemove { .. } | Modal::ConfirmDelete { .. } => {
                     &[("Enter", "удалить"), ("Esc", "отмена")]
                 }
-                Modal::Rename { .. } => &[
+                Modal::Rename { .. } | Modal::DownloadDir { .. } => &[
                     ("Enter", "сохранить"),
                     ("Esc", "отмена"),
                     ("Ctrl+U", "очистить"),
@@ -2110,6 +2110,7 @@ fn setting_name(s: Setting) -> &'static str {
         Setting::Ynison => "Ynison",
         Setting::Autoplay => "Автовоспроизведение",
         Setting::AudioInfo => "Показывать битрейт и кодек",
+        Setting::DownloadDir => "Папка сохранения музыки",
         Setting::Lastfm => "Last.fm",
         Setting::YandexInterface => "Сеть Яндекс Музыки",
         Setting::LastfmInterface => "Сеть Last.fm",
@@ -2144,6 +2145,7 @@ fn setting_note(app: &App, s: Setting) -> String {
         Setting::Autoplay if !app.ynison.enabled => "Доступно при включённом Ynison".into(),
         Setting::Autoplay => "При запуске продолжать трек с последнего места".into(),
         Setting::AudioInfo => "Фактический формат потока рядом с исполнителем".into(),
+        Setting::DownloadDir => "Enter — изменить папку для Shift+D".into(),
         Setting::RemainingTime => "Справа от полосы — сколько осталось до конца трека".into(),
         Setting::Lastfm if !crate::api::lastfm::available() => {
             "Ключ Last.fm не задан при сборке".into()
@@ -2363,7 +2365,9 @@ fn draw_modal(f: &mut Frame, app: &App) {
                     };
                     let mut spans = vec![Span::styled(format!("{name:<27}"), label)];
                     if let Some(v) = app.setting_value(s) {
-                        spans.push(Span::styled("‹ ", Style::new().fg(palette.muted)));
+                        if s != Setting::DownloadDir {
+                            spans.push(Span::styled("‹ ", Style::new().fg(palette.muted)));
+                        }
                         spans.push(Span::styled(
                             v,
                             Style::new()
@@ -2374,7 +2378,9 @@ fn draw_modal(f: &mut Frame, app: &App) {
                                 })
                                 .bold(),
                         ));
-                        spans.push(Span::styled(" ›", Style::new().fg(palette.muted)));
+                        if s != Setting::DownloadDir {
+                            spans.push(Span::styled(" ›", Style::new().fg(palette.muted)));
+                        }
                     }
                     ListItem::new(Line::from(spans))
                 })
@@ -2456,22 +2462,36 @@ fn draw_modal(f: &mut Frame, app: &App) {
             }
             f.render_widget(Paragraph::new(lines), inner);
         }
-        Modal::OpenLink { input } => {
-            let inner = popup(palette, f, i.link, "Играть по ссылке", 64, 1);
-            // Long links scroll: the end with the cursor stays visible.
-            let room = (inner.width as usize).saturating_sub(1);
-            let skip = input.chars().count().saturating_sub(room);
-            let text: String = input.chars().skip(skip).collect();
-            let mut spans = vec![Span::styled(text, Style::new().fg(palette.text).bold())];
-            if input.is_empty() {
-                spans.push(Span::styled(
+        Modal::OpenLink { input } | Modal::DownloadDir { input } => {
+            let (icon, title, placeholder) = if matches!(modal, Modal::DownloadDir { .. }) {
+                (
+                    i.settings,
+                    "Папка сохранения музыки",
+                    "~/Music/ymusic · по умолчанию",
+                )
+            } else {
+                (
+                    i.link,
+                    "Играть по ссылке",
                     "Ссылка на трек, альбом или плейлист",
-                    Style::new().fg(palette.muted),
-                ));
+                )
+            };
+            let inner = popup(palette, f, icon, title, 64, 1);
+            let text = Span::styled(input.as_str(), Style::new().fg(palette.text).bold());
+            // Reserve a cell for the cursor and keep the end of long input visible.
+            let scroll = text
+                .width()
+                .saturating_sub(inner.width.saturating_sub(1) as usize);
+            let mut spans = vec![text];
+            if input.is_empty() {
+                spans.push(Span::styled(placeholder, Style::new().fg(palette.muted)));
             } else if (app.tick / 2).is_multiple_of(2) {
                 spans.push(Span::styled("▎", Style::new().fg(palette.accent)));
             }
-            f.render_widget(Paragraph::new(Line::from(spans)), inner);
+            f.render_widget(
+                Paragraph::new(Line::from(spans)).scroll((0, scroll.min(u16::MAX as usize) as u16)),
+                inner,
+            );
         }
     }
 }

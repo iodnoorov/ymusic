@@ -17,7 +17,7 @@ pub fn save(
 ) -> Result<PathBuf> {
     let directory = directory
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Music/ymusic")))
-        .context("укажите папку сохранения в download_dir")?;
+        .context("укажите папку сохранения музыки в настройках")?;
     let directory = std::path::absolute(directory)?;
     std::fs::create_dir_all(&directory).context("создание папки сохранения")?;
     let mut output = tempfile::NamedTempFile::new_in(&directory)?;

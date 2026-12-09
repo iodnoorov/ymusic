@@ -222,6 +222,14 @@ fn main() -> Result<()> {
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     // Must run after entering the alternate screen and before reading events.
     use ratatui_image::picker::Picker;
+    if std::env::var("KONSOLE_VERSION").is_ok_and(|version| !version.is_empty())
+        && std::env::var_os("TMUX").is_none()
+    {
+        // ratatui-image skips the Sixel probe in Konsole. Ask for device attributes
+        // before the picker sends its queries so it can parse the reply with the rest.
+        use ratatui::crossterm::style::Print;
+        let _ = execute!(std::io::stdout(), Print("\x1b[c"));
+    }
     app.picker = Some(Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks()));
     // Keys are read here rather than by crossterm (it drops the physical key the terminal tells),
     // in a thread of their own: they come as messages like everything else.
