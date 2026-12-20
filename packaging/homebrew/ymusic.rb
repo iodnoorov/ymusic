@@ -7,23 +7,23 @@ class Ymusic < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/iodnoorov/ymusic/releases/download/v3.17.0/ymusic-3.17.0-aarch64-macos.tar.gz"
-      sha256 "09cb94ef71b598d575a1c20dd6441e18a1f35970c6ba72a5207b2a0d01d3e7d4"
+      url "https://github.com/iodnoorov/ymusic/releases/download/v3.18.0/ymusic-3.18.0-aarch64-macos.tar.gz"
+      sha256 "dc0e5a85293cb7efff78c779573baf07e9086216cd7517bf0aef665034cf2cd3"
     end
     on_intel do
-      url "https://github.com/iodnoorov/ymusic/releases/download/v3.17.0/ymusic-3.17.0-x86_64-macos.tar.gz"
-      sha256 "dc61476c8ba551e6c7cb63b67fa873ca33b44a8412e2d17fe43548120da65dd9"
+      url "https://github.com/iodnoorov/ymusic/releases/download/v3.18.0/ymusic-3.18.0-x86_64-macos.tar.gz"
+      sha256 "d7f7d48f0611697bd1fe37ff6dd4f96f7a2d7d396330f4bcd3bd1396a7b6c8e1"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/iodnoorov/ymusic/releases/download/v3.17.0/ymusic-3.17.0-aarch64-linux.tar.gz"
-      sha256 "4aa8de4837f2210992b0ba2aeb073df8b2be02d9fb9ba823b8cecc94dbedc265"
+      url "https://github.com/iodnoorov/ymusic/releases/download/v3.18.0/ymusic-3.18.0-aarch64-linux.tar.gz"
+      sha256 "0ed8de351ed2a56eb6d1ed74ac852abf57781f8b83650f552465428e6b500695"
     end
     on_intel do
-      url "https://github.com/iodnoorov/ymusic/releases/download/v3.17.0/ymusic-3.17.0-x86_64-linux.tar.gz"
-      sha256 "5b558b921cf79e4f84facbd133d1dfadea34bcac92aadb35fdb4ce7ee327e5cd"
+      url "https://github.com/iodnoorov/ymusic/releases/download/v3.18.0/ymusic-3.18.0-x86_64-linux.tar.gz"
+      sha256 "019ee553dbe639f2870d3f402651b324c98a9b3e6a9565bd475af07eec04b8dc"
     end
   end
 
