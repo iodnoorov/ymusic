@@ -165,6 +165,7 @@ fn main() -> Result<()> {
     }));
     app.finish_track = s.finish_track;
     app.podcast_all = s.podcast_all;
+    app.set_background(s.podcast_background, s.podcast_speed);
     app.output = output;
     app.interfaces = network::interfaces();
     app.yandex_interface = s.yandex_interface.clone();
@@ -490,6 +491,8 @@ fn settings_of(app: &app::App, saved: &config::Settings, run: RunOnly) -> config
         crossfade: app.crossfade,
         finish_track: app.finish_track,
         podcast_all: app.podcast_all,
+        podcast_background: app.podcast_background,
+        podcast_speed: app.podcast_speed,
         repeat: app.queue.repeat(),
         web_api: app.api.web,
         yandex_interface: app.yandex_interface.clone(),

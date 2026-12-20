@@ -130,6 +130,9 @@ pub struct Decoder {
     /// Frames still to drop: fdk's latency, and after an accurate seek the part of the packet
     /// before the target (the demuxer stops at a packet boundary).
     skip: u64,
+    mp3_delay: u64,
+    shifted: bool,
+    remaining: Option<u64>,
     /// fdk's latency, once its first packet is decoded.
     delay: Option<u64>,
     samples: Vec<f32>,
@@ -161,6 +164,7 @@ impl Decoder {
             .ok_or_else(|| anyhow!("неизвестная частота дискретизации"))?;
         let duration = track.num_frames.map(|n| n as f64 / f64::from(rate));
         let id = track.id;
+        let mp3_delay = u64::from(track.delay.unwrap_or(0));
         let fdk =
             params.codec == CODEC_ID_AAC && needs_fdk(params.extra_data.as_deref().unwrap_or(&[]));
         let decoder = make_decoder(&params, fdk)?;
@@ -173,6 +177,9 @@ impl Decoder {
             rate,
             duration,
             skip: 0,
+            mp3_delay,
+            shifted: false,
+            remaining: None,
             delay: None,
             samples: Vec::new(),
             out: Vec::new(),
@@ -194,6 +201,9 @@ impl Decoder {
 
     /// The next decoded chunk, interleaved stereo; `None` at the end of the track.
     pub fn next_chunk(&mut self) -> Result<Option<&[f32]>> {
+        if self.remaining == Some(0) {
+            return Ok(None);
+        }
         let mut bad = 0;
         loop {
             let packet = match self.format.next_packet() {
@@ -254,10 +264,51 @@ impl Decoder {
                 };
                 self.out.extend([l, r]);
             }
+            if let Some(left) = &mut self.remaining {
+                self.out.truncate((*left as usize).saturating_mul(2));
+                *left -= (self.out.len() / 2) as u64;
+            }
             if !self.out.is_empty() {
                 return Ok(Some(&self.out));
             }
         }
+    }
+
+    /// Use the original timeline even after opening a suffix of the MP3.
+    pub fn seek_indexed(&mut self, source: &crate::fetch::Download, secs: f64) -> Result<f64> {
+        let time =
+            Time::try_from_secs_f64(secs.max(0.0)).ok_or_else(|| anyhow!("неверная позиция"))?;
+        let ts = self
+            .format
+            .default_track(TrackType::Audio)
+            .and_then(|t| t.time_base)
+            .and_then(|tb| tb.calc_timestamp(time))
+            .map(|ts| ts.get().max(0) as u64);
+        if let Some(sample) = ts
+            && self.duration.is_none_or(|d| secs < d)
+            && let Some((reader, skip)) = source.checkpoint(self.rate, sample + self.mp3_delay)
+        {
+            if let Ok(mut next) = Self::open(Box::new(reader))
+                && next.rate == self.rate
+                && next.params.codec == self.params.codec
+                && next.mp3_delay == 0
+            {
+                next.skip = skip;
+                next.mp3_delay = self.mp3_delay;
+                next.duration = self.duration;
+                next.remaining = self
+                    .duration
+                    .map(|d| ((d * f64::from(self.rate)).round() as u64).saturating_sub(sample));
+                next.shifted = true;
+                *self = next;
+                return Ok(sample as f64 / f64::from(self.rate));
+            }
+            self.shifted = true;
+        }
+        if self.shifted {
+            *self = Self::open(Box::new(source.reader()))?;
+        }
+        self.seek(secs)
     }
 
     /// Moves to `secs` from the start; returns the position actually reached, seconds.

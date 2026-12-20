@@ -2097,6 +2097,8 @@ fn setting_name(s: Setting) -> &'static str {
         Setting::Equalizer => "Эквалайзер",
         Setting::Crossfade => "Плавные переходы",
         Setting::FinishTrack => "Доигрывать трек",
+        Setting::PodcastBackground => "Фоновая загрузка MP3",
+        Setting::PodcastSpeed => "Скорость загрузки",
         Setting::PodcastAll => "Добавлять подкасты",
         Setting::Repeat => "Повтор",
         Setting::LessAi => "Меньше ИИ-музыки",
@@ -2128,6 +2130,8 @@ fn setting_note(app: &App, s: Setting) -> String {
         ),
         Setting::Equalizer => "Слышно сразу".into(),
         Setting::Crossfade => "Конец трека накладывается на начало следующего".into(),
+        Setting::PodcastBackground => "Вкл. — весь MP3-выпуск, в том числе на паузе".into(),
+        Setting::PodcastSpeed => "Лимит фона для MP3, плеер имеет приоритет".into(),
         Setting::PodcastAll => "В очередь — все записи списка или только выбранная".into(),
         Setting::FinishTrack => "Новый список начнётся после текущего трека".into(),
         Setting::Repeat => "T · вся очередь по кругу или один трек снова".into(),
@@ -2336,7 +2340,14 @@ fn draw_modal(f: &mut Frame, app: &App) {
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
         }
         Modal::Settings { sel } => {
-            let rows = Setting::ALL;
+            let rows: Vec<_> = Setting::ALL
+                .into_iter()
+                .filter(|s| app.visible_setting(*s))
+                .collect();
+            let sel = rows
+                .iter()
+                .position(|s| *s == Setting::ALL[*sel])
+                .unwrap_or(0);
             let n = rows.len() as u16;
             let block = panel(palette, i.settings, "Настройки").title_bottom(
                 Line::from(Span::styled(
@@ -2385,7 +2396,7 @@ fn draw_modal(f: &mut Frame, app: &App) {
                     ListItem::new(Line::from(spans))
                 })
                 .collect();
-            let mut st = ratatui::widgets::ListState::default().with_selected(Some(*sel));
+            let mut st = ratatui::widgets::ListState::default().with_selected(Some(sel));
             let widget = List::new(items)
                 .highlight_style(
                     Style::new()
@@ -2395,7 +2406,7 @@ fn draw_modal(f: &mut Frame, app: &App) {
                 .highlight_symbol("▌ ")
                 .highlight_spacing(HighlightSpacing::Always);
             f.render_stateful_widget(widget, list, &mut st);
-            let text = setting_note(app, rows[*sel]);
+            let text = setting_note(app, rows[sel]);
             f.render_widget(
                 Paragraph::new(Span::styled(text, Style::new().fg(palette.muted))),
                 note,

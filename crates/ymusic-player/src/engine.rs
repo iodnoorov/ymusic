@@ -43,7 +43,7 @@ struct Job {
 impl Job {
     fn new(file: &TrackFile, tls: &Arc<rustls::ClientConfig>, interface: Option<&str>) -> Arc<Job> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        let download = Download::start(&file.url, tls, interface);
+        let download = Download::start(file, tls, interface);
         let (ready, prepared) = mpsc::channel();
         let (d, length) = (download.clone(), file.length);
         let _ = std::thread::Builder::new()
@@ -138,6 +138,7 @@ enum Cmd {
     ToggleMute,
     Seek(f64),
     Volume(f64),
+    Background(u32),
     RequestSpectrum,
     Output(Option<String>),
     Stop,
@@ -189,6 +190,7 @@ impl Player {
                     paused: false,
                     muted: false,
                     volume: f64::from(volume),
+                    background: 0,
                     active: None,
                     buffering: false,
                 };
@@ -228,6 +230,7 @@ impl Player {
             PlayerCmd::TogglePause => self.send(Cmd::TogglePause),
             PlayerCmd::ToggleMute => self.send(Cmd::ToggleMute),
             PlayerCmd::Seek(secs) => self.send(Cmd::Seek(secs)),
+            PlayerCmd::Background(v) => self.send(Cmd::Background(v)),
             PlayerCmd::Volume(v) => self.send(Cmd::Volume(v)),
             PlayerCmd::Eq(preset) => self
                 .shared
@@ -263,6 +266,7 @@ struct Control {
     muted: bool,
     volume: f64,
     /// The audible source, or the initial source before its first Start mark.
+    background: u32,
     active: Option<Arc<Job>>,
     buffering: bool,
 }
@@ -367,6 +371,12 @@ impl Control {
                 self.muted = !self.muted;
                 self.shared.set_gain(self.volume, self.muted);
                 events.push(PlayerEvent::Mute(self.muted));
+            }
+            Cmd::Background(v) => {
+                self.background = v;
+                if let Some(job) = &self.active {
+                    job.download.background(v);
+                }
             }
             Cmd::Volume(v) => {
                 self.volume = v;
@@ -522,6 +532,9 @@ impl Control {
                         events.push(PlayerEvent::Eof);
                     }
                     self.active = self.live.iter().find(|j| j.id == job).cloned();
+                    if let Some(job) = &self.active {
+                        job.download.background(self.background);
+                    }
                     self.cur = Some(Current { job, at, frame });
                     self.last_pos = f64::NEG_INFINITY;
                     // Also tells the app that the track has started (0 — the length is unknown).
@@ -586,6 +599,7 @@ fn produce(shared: &Shared, work: &Receiver<Work>) {
 
 /// A track on its way into the ring: decoded and resampled to our rate.
 struct Track {
+    source: Option<Download>,
     dec: Decoder,
     resampler: Resampler,
     duration: Option<f64>,
@@ -620,11 +634,15 @@ impl Track {
     fn from_download(download: &Download, length: Option<f64>) -> Result<Track> {
         let mut track = Self::from_decoder(Decoder::open(Box::new(download.reader()))?)?;
         track.duration = track.duration.or(length);
+        if download.indexed() {
+            track.source = Some(download.clone());
+        }
         Ok(track)
     }
 
     fn from_decoder(dec: Decoder) -> Result<Track> {
         Ok(Track {
+            source: None,
             resampler: Resampler::to(dec.sample_rate(), RATE),
             duration: dec.duration(),
             dec,
@@ -655,7 +673,11 @@ impl Track {
 
     /// Moves to `secs`; returns where it landed.
     fn seek(&mut self, secs: f64) -> Result<f64> {
-        let at = self.dec.seek(secs)?;
+        let at = if let Some(source) = &self.source {
+            self.dec.seek_indexed(source, secs)?
+        } else {
+            self.dec.seek(secs)?
+        };
         self.resampler.reset();
         self.pending.clear();
         self.ended = false;
@@ -1097,6 +1119,7 @@ mod tests {
             length: None,
             start: 0.0,
             crossfade: true,
+            podcast_mp3: None,
         };
         let job = Job::new(&file, &crate::fetch::tests::tls(), None);
         let download = job.download.clone();
@@ -1181,6 +1204,7 @@ mod scheduling_tests {
             paused: false,
             muted: false,
             volume: 100.,
+            background: 0,
             active: Some(current),
             buffering: false,
         };
@@ -1478,6 +1502,7 @@ mod scheduling_tests {
             paused: false,
             muted: false,
             volume: 100.,
+            background: 0,
             active: Some(current),
             buffering: false,
         };

@@ -99,7 +99,7 @@ sudo dnf install ./ymusic-cli-*.x86_64.rpm   # на ARM64 — *.aarch64.rpm
 Установка в Linux:
 
 ```bash
-V=3.17.0
+V=3.18.0
 A=$(uname -m)   # x86_64 или aarch64
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz"
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz.sha256"
@@ -123,10 +123,10 @@ xattr -d com.apple.quarantine ./ymusic
 Нужны Rust **1.90 или новее** и компилятор C++. В macOS предварительно установите Command Line Tools:
 `xcode-select --install`.
 
-Установка версии 3.17.0 через Cargo:
+Установка версии 3.18.0 через Cargo:
 
 ```bash
-cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.17.0 ymusic-cli
+cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.18.0 ymusic-cli
 ```
 
 Чтобы собрать текущую версию из репозитория:
@@ -244,6 +244,10 @@ ymusic --no-icons            # обычные символы вместо ико
 После естественного конца выпуска воспроизведение останавливается; перейти к следующему можно клавишей `n`.
 Подкасты не отправляются в Last.fm. Режим «Добавлять подкасты» в настройках определяет,
 попадёт в очередь весь загруженный список или только выбранный выпуск.
+
+Для ускорения перемотки MP3-подкастов плеер сохраняет индекс кадров на сутки.
+По умолчанию текущий выпуск загружается целиком в фоне даже на паузе (256 КиБ/с).
+В настройках «Фоновая загрузка MP3» можно отключить догрузку или снять ограничение скорости.
 
 Полный список сочетаний доступен по `?` и в [руководстве](docs/FEATURES.md#все-горячие-клавиши).
 

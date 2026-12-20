@@ -1,7 +1,10 @@
 //! A bounded HTTP range worker and a sparse temporary-file cache. Only explicitly received byte
 //! ranges are readable: the unwritten holes in the sparse file are never audio data.
 
-use crate::Lock;
+use crate::{
+    Lock,
+    mp3_index::{self, Index},
+};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
@@ -19,6 +22,14 @@ const CHUNK: usize = 64 * 1024;
 
 #[derive(Default)]
 struct State {
+    podcast: Option<String>,
+    etag: Option<String>,
+    cache: Option<std::path::PathBuf>,
+    index: Index,
+    saved: u64,
+    background: u32,
+    deadline: Option<std::time::Instant>,
+    speculative: bool,
     file: Option<std::fs::File>,
     /// Sorted, disjoint, non-adjacent half-open ranges whose writes have completed.
     valid: Vec<Range<u64>>,
@@ -70,6 +81,30 @@ impl State {
         Ok(())
     }
 
+    fn index_received(&mut self) {
+        if self.podcast.is_some() {
+            let pos = self.index.frontier();
+            let end = pos + self.available(pos);
+            if let Some(file) = &self.file {
+                self.index.advance(file, end)
+            }
+        }
+    }
+
+    fn background_range(&self) -> Option<Range<u64>> {
+        let total = self.total?;
+        let pos = self.available(0);
+        if self.background == 0 || pos >= total || self.sequential {
+            return None;
+        }
+        let end = self
+            .valid
+            .iter()
+            .find(|r| r.start > pos)
+            .map_or(total, |r| r.start);
+        Some(pos..(pos + BLOCK).min(end))
+    }
+
     fn request(&self) -> Option<Range<u64>> {
         let limit = self.total.unwrap_or(MAX_FILE + 1);
         let mut pos = self.demand;
@@ -111,8 +146,18 @@ impl Shared {
 pub struct Download(Arc<Shared>);
 
 impl Download {
-    pub fn start(url: &str, tls: &Arc<rustls::ClientConfig>, interface: Option<&str>) -> Download {
-        Self::start_with(url, tls, interface, IO_TIMEOUT)
+    pub fn start(
+        file: &crate::TrackFile,
+        tls: &Arc<rustls::ClientConfig>,
+        interface: Option<&str>,
+    ) -> Download {
+        Self::start_with(
+            &file.url,
+            tls,
+            interface,
+            IO_TIMEOUT,
+            file.podcast_mp3.clone(),
+        )
     }
 
     fn start_with(
@@ -120,8 +165,10 @@ impl Download {
         tls: &Arc<rustls::ClientConfig>,
         interface: Option<&str>,
         stall: Duration,
+        podcast: Option<String>,
     ) -> Download {
         let shared = Arc::new(Shared::default());
+        shared.state.locked().podcast = podcast;
         match tempfile::tempfile() {
             Ok(file) => shared.state.locked().file = Some(file),
             Err(e) => {
@@ -145,6 +192,32 @@ impl Download {
         Download(shared)
     }
 
+    pub fn background(&self, rate: u32) {
+        self.0.update(|s| {
+            if s.podcast.is_some() {
+                s.background = rate;
+                s.deadline = None;
+            }
+        });
+    }
+    pub fn indexed(&self) -> bool {
+        self.0.state.locked().podcast.is_some()
+    }
+    pub fn checkpoint(&self, rate: u32, sample: u64) -> Option<(Reader, u64)> {
+        let s = self.0.state.locked();
+        let (base, skip) = s.index.checkpoint(rate, sample)?;
+        if s.sequential && s.available(base) == 0 {
+            return None;
+        }
+        Some((
+            Reader {
+                shared: self.0.clone(),
+                base,
+                pos: base,
+            },
+            skip,
+        ))
+    }
     pub fn cancel(&self) {
         self.0.update(|s| s.cancelled = true);
     }
@@ -178,6 +251,7 @@ impl Download {
     pub fn reader(&self) -> Reader {
         Reader {
             shared: self.0.clone(),
+            base: 0,
             pos: 0,
         }
     }
@@ -216,6 +290,12 @@ fn content_length(resp: &reqwest::blocking::Response) -> Result<Option<u64>, Str
 fn preempted(s: &State, request: &Range<u64>, offset: u64, sequential: bool) -> bool {
     if s.cancelled || s.error.is_some() {
         return true;
+    }
+    if s.speculative && !sequential {
+        return s.background == 0
+            || (s.available(s.demand) < BLOCK
+                && !request.contains(&(s.demand + s.available(s.demand)))
+                && s.request().is_some());
     }
     if s.total.is_some_and(|n| s.demand >= n) {
         return true;
@@ -259,10 +339,24 @@ fn receive(
                     return Received::Complete;
                 }
                 let ahead = s.demand.saturating_add(PREFETCH);
-                if !sequential || offset < ahead {
+                let extra = s.speculative || sequential && offset >= ahead && s.background != 0;
+                if extra
+                    && (s.available(s.demand) >= BLOCK || s.request().is_none())
+                    && let Some(wait) = s
+                        .deadline
+                        .and_then(|t| t.checked_duration_since(std::time::Instant::now()))
+                {
+                    s = shared
+                        .changed
+                        .wait_timeout(s, wait)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                    continue;
+                }
+                if !sequential || offset < ahead || extra {
                     let amount =
                         expected_end.map_or(CHUNK as u64, |end| (end - offset).min(CHUNK as u64));
-                    break if sequential {
+                    break if sequential && !extra {
                         amount.min(ahead - offset) as usize
                     } else {
                         amount as usize
@@ -316,11 +410,25 @@ fn receive(
         {
             return Received::Fatal(format!("не удалось сохранить загружаемый трек: {e}"));
         }
+        if (s.speculative || sequential && offset >= s.demand.saturating_add(PREFETCH))
+            && (1..u32::MAX).contains(&s.background)
+        {
+            s.deadline = Some(
+                std::time::Instant::now()
+                    + Duration::from_secs_f64(n as f64 / f64::from(s.background)),
+            );
+        }
         s.record(offset..end);
+        s.index_received();
+        // One HTTP 200 response may stay open for the entire episode.
+        let checkpoint = sequential && s.cache.is_some() && s.index.frontier() >= s.saved + BLOCK;
         *progress |= fresh;
         offset = end;
         drop(s);
         shared.changed.notify_all();
+        if checkpoint {
+            persist(shared, false);
+        }
     }
 }
 
@@ -334,6 +442,9 @@ fn fetch(
     let sequential = shared.state.locked().sequential;
     let mut req = agent.get(url).header("Accept-Encoding", "identity");
     if !sequential {
+        if let Some(tag) = &shared.state.locked().etag {
+            req = req.header("If-Range", tag);
+        }
         req = req.header(
             "Range",
             &format!("bytes={}-{}", request.start, request.end - 1),
@@ -418,7 +529,57 @@ fn fetch(
         }
         status => return Received::Fatal(format!("неожиданный HTTP-статус {status}")),
     };
+    let tag = resp
+        .headers()
+        .get("ETag")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| v.starts_with('"') && v.ends_with('"'))
+        .map(str::to_owned);
+    {
+        let mut s = shared.state.locked();
+        if let Some(id) = &s.podcast {
+            if s.etag.is_some() && s.etag != tag {
+                return Received::Fatal("версия файла подкаста изменилась".into());
+            }
+            if s.valid.is_empty() {
+                let cache = tag
+                    .as_ref()
+                    .zip(s.total)
+                    .and_then(|(tag, n)| mp3_index::path(id, tag, n));
+                s.index = cache
+                    .as_deref()
+                    .and_then(|p| mp3_index::load(p, s.total?))
+                    .unwrap_or_else(Index::fresh);
+                s.saved = s.index.frontier();
+                s.cache = cache;
+                s.etag = tag;
+            }
+        }
+    }
     receive(shared, resp, request, offset, end, sequential, progress)
+}
+
+// Snapshot under the mutex, persist on the download worker without blocking the reader.
+fn persist(shared: &Shared, force: bool) {
+    let (path, index) = {
+        let mut s = shared.state.locked();
+        let Some(path) = s.cache.clone() else { return };
+        let pos = s.index.frontier();
+        // Ordinary lookahead can advance by only a few KiB per request.
+        // Batch these writes instead of rewriting the full index each time.
+        if pos == s.saved || (!force && pos < s.saved + BLOCK && s.total != Some(s.available(0))) {
+            return;
+        }
+        s.saved = pos;
+        (path, s.index.clone())
+    };
+    let _ = mp3_index::save(&path, &index);
+}
+struct Flush<'a>(&'a Shared);
+impl Drop for Flush<'_> {
+    fn drop(&mut self) {
+        persist(self.0, true)
+    }
 }
 
 fn run(
@@ -444,6 +605,7 @@ fn run(
             return;
         }
     };
+    let _flush = Flush(shared);
     let mut retries = 0;
     loop {
         let request = {
@@ -453,6 +615,11 @@ fn run(
                     return;
                 }
                 if let Some(range) = s.request() {
+                    s.speculative = false;
+                    break range;
+                }
+                if let Some(range) = s.background_range() {
+                    s.speculative = true;
                     break range;
                 }
                 s = shared
@@ -463,6 +630,14 @@ fn run(
         };
         let mut progress = false;
         let result = fetch(shared, &agent, url, &request, &mut progress);
+        persist(shared, false);
+        if matches!(result, Received::Retry(_)) {
+            let mut s = shared.state.locked();
+            if s.speculative {
+                s.background = 0;
+                continue;
+            }
+        }
         if progress {
             retries = 0;
         }
@@ -502,6 +677,7 @@ fn run(
 
 /// Reads only valid cached ranges and asks the worker for every missing offset.
 pub struct Reader {
+    base: u64,
     shared: Arc<Shared>,
     pos: u64,
 }
@@ -560,7 +736,7 @@ impl Read for Reader {
 impl Seek for Reader {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         let target = match pos {
-            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Start(p) => self.base.checked_add(p),
             SeekFrom::Current(d) => self.pos.checked_add_signed(d),
             SeekFrom::End(d) => {
                 let mut s = self.shared.state.locked();
@@ -594,19 +770,27 @@ impl Seek for Reader {
             }
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "позиция за границами файла"))?;
+        if target < self.base {
+            return Err(io::Error::other("до начала потока"));
+        }
         self.pos = target;
         self.shared.update(|s| s.demand = target);
-        Ok(target)
+        Ok(target - self.base)
     }
 }
 
 impl symphonia::core::io::MediaSource for Reader {
     fn is_seekable(&self) -> bool {
-        true
+        // A suffix has no Xing duration. Estimating its length can trim the last frame.
+        self.base == 0
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.shared.state.locked().total
+        self.shared
+            .state
+            .locked()
+            .total
+            .map(|len| len.saturating_sub(self.base))
     }
 }
 
@@ -710,7 +894,7 @@ pub(crate) mod tests {
                             };
                             format!("Content-Range: bytes {start}-{}/{total}\r\n", to - 1)
                         };
-                        if write!(stream, "HTTP/1.1 {status}\r\n{length}{range}Connection: close\r\n\r\n").is_err() { return; }
+                        if write!(stream, "HTTP/1.1 {status}\r\n{length}{range}ETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n").is_err() { return; }
                         if first && matches!(mode, Mode::Stall) {
                             let _ = stream.write_all(&data[from..(from + 16).min(to)]);
                             while !stopped.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(5)); }
@@ -733,7 +917,7 @@ pub(crate) mod tests {
         }
 
         fn download(&self) -> Download {
-            Download::start_with(&self.url, &tls(), None, Duration::from_millis(200))
+            Download::start_with(&self.url, &tls(), None, Duration::from_millis(200), None)
         }
     }
 
@@ -744,6 +928,213 @@ pub(crate) mod tests {
                 thread.join().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn podcast_background_limits_pauses_and_yields_to_demand() {
+        let server = Server::new(bytes(4 * PREFETCH as usize), Mode::Ranges);
+        let d = Download::start_with(
+            &server.url,
+            &tls(),
+            None,
+            Duration::from_secs(3),
+            Some("test".into()),
+        );
+        let wait = |amount| {
+            let from = Instant::now();
+            while d.0.state.locked().available(0) < amount {
+                assert!(from.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(PREFETCH);
+        assert_eq!(d.0.state.locked().available(0), PREFETCH);
+        let start = Instant::now();
+        d.background(256 * 1024);
+        wait(PREFETCH + CHUNK as u64 + 1);
+        assert!(start.elapsed() >= Duration::from_millis(220));
+        d.background(0);
+        let mut r = d.reader();
+        r.seek(SeekFrom::Start(3 * PREFETCH)).unwrap();
+        r.read_exact(&mut [0; 16]).unwrap();
+        assert!(d.0.state.locked().available(0) < 2 * PREFETCH);
+        d.background(u32::MAX);
+        wait(4 * PREFETCH);
+        d.cancel();
+    }
+
+    fn compare_indexed(data: &[u8], secs: f64) {
+        use crate::decode::Decoder;
+        let d = Download::for_test(data, true);
+        d.0.update(|s| {
+            s.podcast = Some("test".into());
+            s.index = Index::fresh();
+            s.index_received();
+        });
+        let mut dec = Decoder::open(Box::new(d.reader())).unwrap();
+        let rate = dec.sample_rate();
+        assert!(
+            d.checkpoint(rate, (secs * f64::from(rate)) as u64)
+                .is_some()
+        );
+        let at = dec.seek_indexed(&d, secs).unwrap();
+        let take = |decoder: &mut Decoder, mut skip: usize| {
+            let mut out = Vec::new();
+            while out.len() < rate as usize * 2 {
+                let Some(chunk) = decoder.next_chunk().unwrap() else {
+                    break;
+                };
+                let n = skip.min(chunk.len());
+                skip -= n;
+                out.extend_from_slice(&chunk[n..]);
+            }
+            out.truncate(rate as usize * 2);
+            out
+        };
+        let got = take(&mut dec, 0);
+        let mut reference = Decoder::open(Box::new(d.reader())).unwrap();
+        let want = take(&mut reference, (at * f64::from(rate)).round() as usize * 2);
+        assert!(!got.is_empty());
+        assert_eq!(got.len(), want.len());
+        assert_eq!(
+            got.iter()
+                .zip(want)
+                .position(|(a, b)| a.to_bits() != b.to_bits()),
+            None
+        );
+        assert_eq!(dec.seek_indexed(&d, 0.).unwrap(), 0.);
+    }
+
+    #[test]
+    fn podcast_index_matches_sequential_gapless_pcm() {
+        compare_indexed(include_bytes!("../tests/data/mp3.mp3"), 1.42);
+    }
+
+    #[test]
+    #[ignore = "requires local MPEG-1 MP3 and seek position"]
+    fn podcast_local_mp3() {
+        let data = std::fs::read(std::env::var("YM_TEST_MP3").unwrap()).unwrap();
+        let secs = std::env::var("YM_TEST_SECS").unwrap().parse().unwrap();
+        compare_indexed(&data, secs);
+    }
+    #[test]
+    #[ignore = "requires local MPEG-1 MP3, seek position and isolated XDG_CACHE_HOME"]
+    fn podcast_reopen_range() {
+        use crate::decode::Decoder;
+        let data = std::fs::read(std::env::var("YM_TEST_MP3").unwrap()).unwrap();
+        let size = data.len() as u64;
+        let secs: f64 = std::env::var("YM_TEST_SECS").unwrap().parse().unwrap();
+        let id = format!("local-test-{}", std::process::id());
+        let path = mp3_index::path(&id, "\"fixture-v1\"", size).unwrap();
+        assert!(path.starts_with(std::env::var("XDG_CACHE_HOME").unwrap()));
+        let server = Server::new(data, Mode::Ranges);
+        let open = || {
+            Download::start_with(
+                &server.url,
+                &tls(),
+                None,
+                Duration::from_secs(5),
+                Some(id.clone()),
+            )
+        };
+        let first = open();
+        first.background(u32::MAX);
+        let start = Instant::now();
+        while !mp3_index::load(&path, size).is_some_and(|idx| idx.frontier() == size) {
+            assert!(start.elapsed() < Duration::from_secs(45));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let mut decoder = Decoder::open(Box::new(first.reader())).unwrap();
+        decoder.seek_indexed(&first, secs).unwrap();
+        let expected = decoder.next_chunk().unwrap().unwrap().to_vec();
+        first.cancel();
+        server.requests.locked().clear();
+        let second = open();
+        let mut decoder = Decoder::open(Box::new(second.reader())).unwrap();
+        let start = Instant::now();
+        decoder.seek_indexed(&second, secs).unwrap();
+        assert_eq!(expected, decoder.next_chunk().unwrap().unwrap());
+        second.cancel();
+        let requested: u64 = server
+            .requests
+            .locked()
+            .iter()
+            .map(|r| r.end - r.start)
+            .sum();
+        println!(
+            "time to PCM {:?}, requested {requested} of {size}",
+            start.elapsed()
+        );
+        assert!(requested < 3 * PREFETCH && requested < size / 2);
+    }
+
+    #[test]
+    #[ignore = "requires local long MP3, isolated XDG_CACHE_HOME and audio output"]
+    fn podcast_audio_pause_resume() {
+        use crate::{PlayerCmd as Cmd, PlayerEvent as Event};
+        let data = std::fs::read(std::env::var("YM_TEST_MP3").unwrap()).unwrap();
+        let size = data.len() as u64;
+        let server = Server::new(data, Mode::Ranges);
+        let id = format!("play-{}", std::process::id());
+        let path = mp3_index::path(&id, "\"fixture-v1\"", size).unwrap();
+        assert!(path.starts_with(std::env::var("XDG_CACHE_HOME").unwrap()));
+        let (tx, rx) = mpsc::channel::<Event>();
+        let mut player = crate::Player::spawn(
+            tx,
+            10,
+            crate::Options {
+                tls: tls(),
+                interface: None,
+                output: None,
+                alsa_device: None,
+            },
+        )
+        .unwrap();
+        let wait = |predicate: fn(Event) -> bool| {
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                let evt = rx
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                    .unwrap();
+                assert!(
+                    !matches!(evt, Event::Error { .. } | Event::Died(_)),
+                    "{evt:?}"
+                );
+                if predicate(evt) {
+                    return;
+                }
+            }
+        };
+        let load = |start| {
+            Cmd::Load(crate::TrackFile {
+                url: server.url.clone(),
+                podcast_mp3: Some(id.clone()),
+                start,
+                length: None,
+                crossfade: false,
+            })
+        };
+        player.apply(Cmd::Background(256 * 1024));
+        player.apply(load(0.));
+        wait(|e| matches!(e,Event::TimePos(t) if t>0.3));
+        player.apply(Cmd::TogglePause);
+        wait(|e| matches!(e, Event::Pause(true)));
+        player.apply(Cmd::Background(u32::MAX));
+        let start = Instant::now();
+        while !mp3_index::load(&path, size).is_some_and(|idx| idx.frontier() == size) {
+            assert!(start.elapsed() < Duration::from_secs(45));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        player.apply(Cmd::Stop);
+        wait(|e| matches!(e, Event::Cleared));
+        player.apply(Cmd::Background(0));
+        player.apply(load(180.));
+        wait(|e| matches!(e,Event::TimePos(t) if t>180.3));
+        player.apply(Cmd::Seek(-60.));
+        wait(|e| matches!(e, Event::Seeking(false)));
+        wait(|e| matches!(e,Event::TimePos(t) if (120.3..130.).contains(&t)));
+        player.apply(Cmd::Stop);
+        wait(|e| matches!(e, Event::Cleared));
     }
 
     fn bytes(len: usize) -> Vec<u8> {
@@ -1034,7 +1425,7 @@ pub(crate) mod tests {
     #[test]
     fn cancellation_wakes_readers_without_waiting_for_the_socket() {
         let server = Server::new(bytes(4096), Mode::Stall);
-        let d = Download::start_with(&server.url, &tls(), None, Duration::from_secs(3));
+        let d = Download::start_with(&server.url, &tls(), None, Duration::from_secs(3), None);
         let mut reader = d.reader();
         reader.read_exact(&mut [0; 16]).unwrap();
         let (tx, rx) = mpsc::channel();

@@ -10,6 +10,7 @@ mod dsp;
 mod engine;
 pub mod eq;
 mod fetch;
+mod mp3_index;
 mod output;
 mod ring;
 
@@ -105,6 +106,7 @@ pub struct TrackFile {
     pub start: f64,
     /// Whether this file may overlap another music file. Both sides must opt in.
     pub crossfade: bool,
+    pub podcast_mp3: Option<String>,
 }
 
 /// What the app asks the player to do.
@@ -123,6 +125,8 @@ pub enum PlayerCmd {
     Eq(&'static eq::Preset),
     /// The crossfade length in seconds (0 — off).
     Fade(f64),
+    /// Additional podcast bytes per second (zero disables, u32::MAX is unlimited).
+    Background(u32),
     /// Turns the spectrum measurement on or off.
     Spectrum(bool),
     /// Asks for the current band levels: they come as `PlayerEvent::Spectrum`.
@@ -146,6 +150,7 @@ impl std::fmt::Display for PlayerCmd {
             PlayerCmd::Seek(secs) => write!(f, "seek {secs}"),
             PlayerCmd::Volume(v) => write!(f, "volume {v}"),
             PlayerCmd::Eq(preset) => write!(f, "eq {}", preset.id),
+            PlayerCmd::Background(speed) => write!(f, "background {speed}"),
             PlayerCmd::Fade(secs) => write!(f, "fade {secs}"),
             PlayerCmd::Spectrum(on) => write!(f, "spectrum {on}"),
             PlayerCmd::RequestSpectrum => write!(f, "spectrum?"),

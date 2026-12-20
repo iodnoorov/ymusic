@@ -61,6 +61,9 @@ pub struct Settings {
     /// Add the current podcast episode list instead of only the selected episode.
     pub podcast_all: bool,
     #[serde(deserialize_with = "lenient")]
+    pub podcast_background: crate::app::Background,
+    pub podcast_speed: u16,
+    #[serde(deserialize_with = "lenient")]
     pub repeat: Repeat,
     /// Requests go to the API of the music.yandex.ru website instead of the mobile one.
     pub web_api: bool,
@@ -97,6 +100,8 @@ impl Default for Settings {
             crossfade: 0,
             finish_track: false,
             podcast_all: true,
+            podcast_background: Default::default(),
+            podcast_speed: 256,
             repeat: Repeat::Off,
             web_api: false,
             yandex_interface: None,

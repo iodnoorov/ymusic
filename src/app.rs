@@ -308,6 +308,16 @@ impl Theme {
     const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::Transparent];
 }
 
+#[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    Off,
+    #[default]
+    Limited,
+    Unlimited,
+}
+const SPEEDS: [u16; 4] = [128, 256, 512, 1024];
+
 /// Rows of the settings window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Setting {
@@ -317,6 +327,8 @@ pub enum Setting {
     Output,
     FinishTrack,
     PodcastAll,
+    PodcastBackground,
+    PodcastSpeed,
     Repeat,
     LessAi,
     Api,
@@ -337,13 +349,15 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 23] = [
+    pub const ALL: [Setting; 25] = [
         Setting::Quality,
         Setting::Equalizer,
         Setting::Crossfade,
         Setting::Output,
         Setting::FinishTrack,
         Setting::PodcastAll,
+        Setting::PodcastBackground,
+        Setting::PodcastSpeed,
         Setting::Repeat,
         Setting::LessAi,
         Setting::Api,
@@ -548,6 +562,8 @@ pub struct App {
     /// A new list waits for the current track to end instead of cutting it off.
     pub finish_track: bool,
     pub podcast_all: bool,
+    pub podcast_background: Background,
+    pub podcast_speed: u16,
     /// Nerd Font icons (false — plain Unicode symbols).
     pub icons: bool,
     pub theme: Theme,
@@ -672,6 +688,8 @@ impl App {
             crossfade: 0,
             finish_track: false,
             podcast_all: true,
+            podcast_background: Background::Limited,
+            podcast_speed: 256,
             icons: true,
             theme: Theme::default(),
             art: Art::Cover,
@@ -1753,6 +1771,10 @@ impl App {
                 match result {
                     Ok(info) => {
                         let url = info.url.clone();
+                        let podcast_mp3 = self
+                            .current()
+                            .filter(|t| t.is_podcast() && info.codec == "mp3")
+                            .map(|t| format!("{}:{}:{}", t.id, info.quality, info.bitrate));
                         self.audio_info = Some(info);
                         let length = self.current().and_then(length);
                         let start = self.resume_at.take().unwrap_or(0.0);
@@ -1762,6 +1784,7 @@ impl App {
                             length,
                             start,
                             crossfade,
+                            podcast_mp3,
                         }));
                         self.load_deadline = self
                             .current()
@@ -1967,12 +1990,15 @@ impl App {
                         let start = podcasts::resume_position(track);
                         let crossfade = track.is_music();
                         let url = info.url.clone();
+                        let podcast_mp3 = (track.is_podcast() && info.codec == "mp3")
+                            .then(|| format!("{}:{}:{}", track.id, info.quality, info.bitrate));
                         self.preload_audio_info = Some(info);
                         self.play(PlayerCmd::Append(TrackFile {
                             url,
                             length,
                             start,
                             crossfade,
+                            podcast_mp3,
                         }));
                         self.preload = Some((idx, id));
                     } else {
@@ -2412,6 +2438,19 @@ impl App {
         self.set_status(format!("Повтор: {}{wave}", repeat.name()));
     }
 
+    pub fn set_background(&mut self, mode: Background, speed: u16) {
+        self.podcast_background = mode;
+        self.podcast_speed = if SPEEDS.contains(&speed) { speed } else { 256 };
+        self.play(PlayerCmd::Background(match mode {
+            Background::Off => 0,
+            Background::Limited => u32::from(self.podcast_speed) * 1024,
+            Background::Unlimited => u32::MAX,
+        }));
+    }
+    pub fn visible_setting(&self, s: Setting) -> bool {
+        s != Setting::PodcastSpeed || self.podcast_background == Background::Limited
+    }
+
     /// Current value of a settings row; `None` for rows that are actions.
     pub fn setting_value(&self, s: Setting) -> Option<String> {
         Some(match s {
@@ -2423,6 +2462,13 @@ impl App {
                 Some(on) => if on { "вкл" } else { "выкл" }.to_string(),
                 None => "…".to_string(),
             },
+            Setting::PodcastBackground => match self.podcast_background {
+                Background::Off => "выкл",
+                Background::Limited => "ограниченная",
+                Background::Unlimited => "максимальная",
+            }
+            .into(),
+            Setting::PodcastSpeed => format!("{} КиБ/с", self.podcast_speed),
             Setting::PodcastAll => if self.podcast_all {
                 "все записи"
             } else {
@@ -2543,6 +2589,20 @@ impl App {
                 }
                 None => self.set_status("Настройки аккаунта ещё загружаются"),
             },
+            Setting::PodcastBackground => {
+                let modes = [Background::Off, Background::Limited, Background::Unlimited];
+                self.set_background(
+                    modes[cycle(self.podcast_background as usize, 3)],
+                    self.podcast_speed,
+                )
+            }
+            Setting::PodcastSpeed => {
+                let idx = SPEEDS
+                    .iter()
+                    .position(|v| *v == self.podcast_speed)
+                    .unwrap_or(1);
+                self.set_background(self.podcast_background, SPEEDS[cycle(idx, SPEEDS.len())])
+            }
             Setting::PodcastAll => self.podcast_all = !self.podcast_all,
             Setting::FinishTrack => self.finish_track = !self.finish_track,
             Setting::Repeat => {
@@ -2933,9 +2993,17 @@ impl App {
                 match code {
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('o') => return,
                     KeyCode::Down | KeyCode::Char('j') => {
-                        sel = (sel + 1).min(Setting::ALL.len() - 1)
+                        sel = (sel + 1).min(Setting::ALL.len() - 1);
+                        if !self.visible_setting(Setting::ALL[sel]) {
+                            sel += 1
+                        }
                     }
-                    KeyCode::Up | KeyCode::Char('k') => sel = sel.saturating_sub(1),
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        sel = sel.saturating_sub(1);
+                        if !self.visible_setting(Setting::ALL[sel]) {
+                            sel -= 1
+                        }
+                    }
                     KeyCode::Left | KeyCode::Char('h') => self.change_setting(row, -1),
                     KeyCode::Right | KeyCode::Char('l') => self.change_setting(row, 1),
                     KeyCode::Enter => match row {
@@ -3456,6 +3524,17 @@ mod tests {
         assert!(!app.podcast_all);
         app.on_key(key(KeyCode::Left));
         assert!(app.podcast_all);
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.podcast_speed, 256);
+        app.on_key(key(KeyCode::Left));
+        assert!(!app.visible_setting(Setting::PodcastSpeed));
+        app.on_key(key(KeyCode::Down));
+        assert!(matches!(app.modal,Some(Modal::Settings{sel}) if sel==Setting::Repeat.index()));
+        app.on_key(key(KeyCode::Up));
+        app.on_key(key(KeyCode::Right));
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Right));
+        assert_eq!(app.podcast_speed, 512);
 
         app.on_key(key(KeyCode::Char('j')));
         app.on_key(key(KeyCode::Right));
