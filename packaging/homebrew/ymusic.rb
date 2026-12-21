@@ -8,22 +8,22 @@ class Ymusic < Formula
   on_macos do
     on_arm do
       url "https://github.com/iodnoorov/ymusic/releases/download/v3.19.0/ymusic-3.19.0-aarch64-macos.tar.gz"
-      sha256 "dc0e5a85293cb7efff78c779573baf07e9086216cd7517bf0aef665034cf2cd3"
+      sha256 "ad11c1c2b09348e7d00d886c9d9e6dc1d885943bbb53a006d804705ec36fcf07"
     end
     on_intel do
       url "https://github.com/iodnoorov/ymusic/releases/download/v3.19.0/ymusic-3.19.0-x86_64-macos.tar.gz"
-      sha256 "d7f7d48f0611697bd1fe37ff6dd4f96f7a2d7d396330f4bcd3bd1396a7b6c8e1"
+      sha256 "f8ff1765d5254301b9af3f7f7df64a013042f26b249ed63be5db2173bf1f02ee"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/iodnoorov/ymusic/releases/download/v3.19.0/ymusic-3.19.0-aarch64-linux.tar.gz"
-      sha256 "0ed8de351ed2a56eb6d1ed74ac852abf57781f8b83650f552465428e6b500695"
+      sha256 "3ac24dd126c83c8b98329e6ae5881fc8148f7ac7118276043e2d92d9d054d26f"
     end
     on_intel do
       url "https://github.com/iodnoorov/ymusic/releases/download/v3.19.0/ymusic-3.19.0-x86_64-linux.tar.gz"
-      sha256 "019ee553dbe639f2870d3f402651b324c98a9b3e6a9565bd475af07eec04b8dc"
+      sha256 "18cf585023456beebac8c96d43398954406fa0b6195c368630bc8e20463273f9"
     end
   end
 
