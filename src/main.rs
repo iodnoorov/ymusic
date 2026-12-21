@@ -155,6 +155,7 @@ fn main() -> Result<()> {
     let mut runtime = effect::Runtime::new(player, tx, lastfm);
     let s = &cfg.settings;
     let mut app = app::App::new(api, account, s.volume);
+    app.themes = config::load_themes();
     app.start();
     app.set_eq(eq::index(s.eq.id));
     app.set_crossfade(s.crossfade);
@@ -186,7 +187,12 @@ fn main() -> Result<()> {
     // unless icons are switched in the settings window.
     let no_icons = cli.no_icons || config::env("NO_ICONS").is_some();
     app.set_icons(s.icons && !no_icons);
-    app.theme = s.theme;
+    app.theme = if matches!(&s.theme, app::Theme::Custom(id) if !app.themes.iter().any(|theme| theme.id == *id))
+    {
+        app::Theme::Transparent
+    } else {
+        s.theme.clone()
+    };
     let run = RunOnly {
         icons: no_icons.then_some(false),
         output: output_env,
@@ -484,7 +490,7 @@ fn settings_of(app: &app::App, saved: &config::Settings, run: RunOnly) -> config
     config::Settings {
         volume: app.save_volume(),
         icons: own(app.icons, run.icons, saved.icons),
-        theme: app.theme,
+        theme: app.theme.clone(),
         art: Some(app.art),
         eq: &eq::PRESETS[app.eq],
         quality: &api::QUALITIES[app.quality],

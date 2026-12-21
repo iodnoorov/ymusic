@@ -34,45 +34,68 @@ struct Palette {
 }
 
 impl Palette {
-    fn for_theme(theme: Theme) -> Self {
+    fn for_theme(theme: &Theme) -> Self {
         match theme {
-            Theme::Dark => Self {
-                background: Color::Rgb(20, 20, 24),
-                text: Color::Rgb(235, 235, 242),
-                accent: Color::Rgb(255, 219, 77),
-                heart: Color::Rgb(255, 77, 106),
-                error: Color::Rgb(255, 99, 99),
-                sub: Color::Rgb(160, 160, 176),
-                muted: Color::Rgb(146, 146, 162),
-                border: Color::Rgb(80, 80, 96),
-                selection: Color::Rgb(42, 42, 56),
-                on_accent: Color::Rgb(20, 20, 24),
-            },
-            Theme::Light => Self {
-                background: Color::Rgb(248, 247, 242),
-                text: Color::Rgb(33, 32, 39),
-                accent: Color::Rgb(122, 77, 0),
-                heart: Color::Rgb(164, 23, 68),
-                error: Color::Rgb(173, 31, 42),
-                sub: Color::Rgb(81, 76, 86),
-                muted: Color::Rgb(101, 94, 106),
-                border: Color::Rgb(153, 145, 159),
-                selection: Color::Rgb(230, 224, 210),
-                on_accent: Color::Rgb(255, 251, 238),
-            },
             Theme::Transparent => Self {
                 background: Color::Reset,
                 text: Color::Reset,
                 muted: Color::Rgb(98, 98, 116),
                 border: Color::Rgb(62, 62, 78),
-                ..Self::for_theme(Theme::Dark)
+                accent: Color::Rgb(255, 219, 77),
+                heart: Color::Rgb(255, 77, 106),
+                error: Color::Rgb(255, 99, 99),
+                sub: Color::Rgb(160, 160, 176),
+                selection: Color::Rgb(42, 42, 56),
+                on_accent: Color::Rgb(20, 20, 24),
             },
+            Theme::Custom(_) => Self::for_theme(&Theme::Transparent),
+        }
+    }
+
+    fn for_app(app: &App) -> Self {
+        let Theme::Custom(id) = &app.theme else {
+            return Self::for_theme(&app.theme);
+        };
+        let Some(theme) = app.themes.iter().find(|theme| theme.id == *id) else {
+            return Self::for_theme(&Theme::Transparent);
+        };
+        let fallback = Self::for_theme(&Theme::Transparent);
+        Self {
+            background: color(&theme.background, fallback.background),
+            text: color(&theme.text, fallback.text),
+            accent: color(&theme.accent, fallback.accent),
+            heart: color(&theme.heart, fallback.heart),
+            error: color(&theme.error, fallback.error),
+            sub: color(&theme.sub, fallback.sub),
+            muted: color(&theme.muted, fallback.muted),
+            border: color(&theme.border, fallback.border),
+            selection: color(&theme.selection, fallback.selection),
+            on_accent: color(&theme.on_accent, fallback.on_accent),
         }
     }
 
     fn surface(self) -> Style {
         Style::new().fg(self.text).bg(self.background)
     }
+}
+
+fn color(value: &str, fallback: Color) -> Color {
+    let Some(hex) = value.strip_prefix('#') else {
+        return fallback;
+    };
+    if hex.len() != 6 {
+        return fallback;
+    }
+    let Ok(red) = u8::from_str_radix(&hex[0..2], 16) else {
+        return fallback;
+    };
+    let Ok(green) = u8::from_str_radix(&hex[2..4], 16) else {
+        return fallback;
+    };
+    let Ok(blue) = u8::from_str_radix(&hex[4..6], 16) else {
+        return fallback;
+    };
+    Color::Rgb(red, green, blue)
 }
 
 // ---------------------------------------------------------------- icons
@@ -232,7 +255,7 @@ fn key_hint(palette: Palette, k: &str, d: &str) -> [Span<'static>; 2] {
 // ---------------------------------------------------------------- root
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let area = f.area();
     f.buffer_mut().set_style(area, palette.surface());
     app.tick = app.tick.wrapping_add(1);
@@ -277,7 +300,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let tabs = [
         (i.wave, "Волна"),
@@ -405,7 +428,7 @@ fn draw_cover(buf: &mut Buffer, area: Rect, seed: &str, note: &str) {
 }
 
 fn draw_now_playing(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let block = panel(palette, i.note, "Сейчас играет");
     let inner = block.inner(area);
@@ -679,7 +702,7 @@ fn track_table<'a>(
     playing: Option<usize>,
     history: bool,
 ) -> Table<'a> {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let rows: Vec<Row> = tracks
         .iter()
@@ -769,7 +792,7 @@ fn track_table<'a>(
 }
 
 fn draw_wave(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     if app.queue.is_empty() {
         let block = panel(palette, i.wave, "Моя волна");
@@ -837,7 +860,7 @@ fn draw_wave(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_liked(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let title = if app.likes.loading() && app.likes.tracks().is_empty() {
         format!("Мне нравится · {}", spinner(app.tick))
     } else {
@@ -862,7 +885,7 @@ fn draw_liked(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     if let Some(open) = &app.playlists.open {
         let title = if open.loading && open.tracks.is_empty() {
@@ -979,7 +1002,7 @@ fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_search(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let [input, results] =
         Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(area);
@@ -1045,7 +1068,7 @@ fn draw_search(f: &mut Frame, app: &mut App, area: Rect) {
 // ---------------------------------------------------------------- podcasts
 
 fn draw_podcasts(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let [sections, mut content] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let mut tabs = Vec::new();
@@ -1133,7 +1156,7 @@ fn podcast_window(
 }
 
 fn draw_podcast_shows(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let podcasts = &app.podcasts;
     let shown = podcasts.shows.len();
     let of = match podcasts.total {
@@ -1244,7 +1267,7 @@ fn podcast_progress(track: &Track) -> String {
 }
 
 fn draw_podcast_episodes(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let Some(open) = &app.podcasts.open else {
         return;
     };
@@ -1443,7 +1466,7 @@ fn podcast_description_lines(text: &str, width: u16) -> Vec<Line<'_>> {
 }
 
 fn draw_podcast_description(f: &mut Frame, app: &mut App) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     if app.tab != Tab::Podcasts {
         return;
     }
@@ -1484,7 +1507,7 @@ fn draw_podcast_description(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_stations(f: &mut Frame, app: &mut App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let active = (app.queue.is_wave())
         .then(|| {
@@ -1553,7 +1576,7 @@ fn draw_stations(f: &mut Frame, app: &mut App, area: Rect) {
 // ---------------------------------------------------------------- player bar
 
 fn draw_player(f: &mut Frame, app: &App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let block = Block::new()
         .borders(Borders::TOP)
@@ -1716,7 +1739,7 @@ fn draw_player(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_hints(f: &mut Frame, app: &App, area: Rect) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     if let Some(s) = app.visible_status() {
         let (icon, color) = if app.status_error {
@@ -1874,7 +1897,7 @@ fn draw_hints(f: &mut Frame, app: &App, area: Rect) {
 /// The hints, cut from the end to fit (keeping the one for `keep`, the help), and «настройки» at the
 /// right edge on the main screen.
 fn draw_hint_line(f: &mut Frame, app: &App, area: Rect, keys: &[(String, &str)], keep: &str) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     // «Настройки» sit at the right edge, except while text is typed (`o` is input there).
     let about = (!app.search.editing
         && !(app.tab == Tab::Podcasts
@@ -1907,7 +1930,7 @@ fn draw_hint_line(f: &mut Frame, app: &App, area: Rect, keys: &[(String, &str)],
 }
 
 fn draw_help(f: &mut Frame, app: &App) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let podcasts = app.tab == Tab::Podcasts;
     let icon = |s: Section| match s {
@@ -2191,7 +2214,7 @@ fn popup_block(palette: Palette, f: &mut Frame, block: Block, w: u16, h: u16) ->
 }
 
 fn draw_modal(f: &mut Frame, app: &App) {
-    let palette = Palette::for_theme(app.theme);
+    let palette = Palette::for_app(app);
     let i = ic(app);
     let Some(modal) = &app.modal else { return };
     match modal {
@@ -2561,7 +2584,7 @@ mod tests {
         let area = Rect::new(0, 0, 8, 3);
         let mut buf = Buffer::empty(area);
         super::draw_spectrum(
-            super::Palette::for_theme(crate::app::Theme::Dark),
+            super::Palette::for_theme(&crate::app::Theme::Transparent),
             &mut buf,
             area,
             &[1.0, 0.5, 0.0, 1.0 / 24.0],
@@ -2574,7 +2597,7 @@ mod tests {
         let area = Rect::new(0, 0, 2, 1);
         let mut buf = Buffer::empty(area);
         super::draw_spectrum(
-            super::Palette::for_theme(crate::app::Theme::Dark),
+            super::Palette::for_theme(&crate::app::Theme::Transparent),
             &mut buf,
             area,
             &[1.0, 1.0, 1.0],
@@ -2613,17 +2636,16 @@ mod tests {
         let mut app = App::for_test();
         app.modal = Some(Modal::Settings { sel: 0 });
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        for theme in [Theme::Dark, Theme::Light, Theme::Transparent, Theme::Dark] {
-            app.theme = theme;
-            term.draw(|f| super::draw(f, &mut app)).unwrap();
-            let buffer = term.backend().buffer();
-            let palette = super::Palette::for_theme(theme);
-            // An empty cell outside the dialog and the padding inside it use the same surface.
-            assert_eq!(buffer[(0, 1)].bg, palette.background);
-            assert_eq!(buffer[(12, 2)].bg, palette.background);
-            assert_eq!(buffer[(12, 2)].fg, palette.text);
-        }
-        let transparent = super::Palette::for_theme(Theme::Transparent);
+        let theme = Theme::Transparent;
+        app.theme = theme.clone();
+        term.draw(|f| super::draw(f, &mut app)).unwrap();
+        let buffer = term.backend().buffer();
+        let palette = super::Palette::for_theme(&theme);
+        // An empty cell outside the dialog and the padding inside it use the same surface.
+        assert_eq!(buffer[(0, 1)].bg, palette.background);
+        assert_eq!(buffer[(12, 2)].bg, palette.background);
+        assert_eq!(buffer[(12, 2)].fg, palette.text);
+        let transparent = super::Palette::for_theme(&Theme::Transparent);
         assert_eq!(transparent.background, Color::Reset);
         assert_eq!(transparent.text, Color::Reset);
     }

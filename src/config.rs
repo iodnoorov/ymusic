@@ -1,5 +1,7 @@
 use crate::api::{QUALITIES, Quality, quality_index};
-use crate::app::{Art, LastfmSession, Output, PendingPodcastProgress, PendingScrobbles, Theme};
+use crate::app::{
+    Art, LastfmSession, Output, PendingPodcastProgress, PendingScrobbles, Theme, ThemeDefinition,
+};
 use crate::eq::{PRESETS, Preset, index as eq_index};
 use crate::queue::Repeat;
 use anyhow::{Context, Result};
@@ -197,6 +199,79 @@ pub fn path() -> PathBuf {
     dir().join("config.json")
 }
 
+fn valid_hex(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+fn valid_theme_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        && id != "transparent"
+}
+
+/// Loads user-provided theme definitions from `~/.config/ymusic/themes/*.json`.
+pub fn load_themes() -> Vec<ThemeDefinition> {
+    load_themes_from(&dir().join("themes"))
+}
+
+fn load_themes_from(theme_dir: &Path) -> Vec<ThemeDefinition> {
+    let Ok(entries) = std::fs::read_dir(theme_dir) else {
+        return Vec::new();
+    };
+    let mut themes = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| {
+            let path = entry.path();
+            let id = path.file_stem()?.to_str()?.to_owned();
+            let text = std::fs::read_to_string(&path).ok()?;
+            match serde_json::from_str::<ThemeDefinition>(&text) {
+                Ok(mut theme)
+                    if valid_theme_id(&id)
+                        && !theme.name.trim().is_empty()
+                        && [
+                            &theme.background,
+                            &theme.text,
+                            &theme.accent,
+                            &theme.heart,
+                            &theme.error,
+                            &theme.sub,
+                            &theme.muted,
+                            &theme.border,
+                            &theme.selection,
+                            &theme.on_accent,
+                        ]
+                        .iter()
+                        .all(|color| valid_hex(color)) =>
+                {
+                    theme.id = id;
+                    Some(theme)
+                }
+                Ok(_) => {
+                    eprintln!(
+                        "ymusic: тема {} не соответствует строгому формату и пропущена",
+                        path.display()
+                    );
+                    None
+                }
+                Err(error) => {
+                    eprintln!(
+                        "ymusic: не удалось прочитать тему {}: {error}",
+                        path.display()
+                    );
+                    None
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    themes.sort_by(|a, b| a.id.cmp(&b.id));
+    themes
+}
+
 impl Config {
     /// A config that fails to parse is moved to `config.json.bak`, so saving the defaults
     /// on exit does not destroy the token and settings in it.
@@ -356,15 +431,21 @@ mod tests {
         )
         .unwrap();
         assert!(!cfg.settings.show_audio_info);
-        assert_eq!(cfg.settings.theme, Theme::Dark);
+        assert_eq!(cfg.settings.theme, Theme::Transparent);
         let light: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
-        assert_eq!(light.theme, Theme::Light);
+        assert_eq!(light.theme, Theme::Custom("light".into()));
         assert_eq!(serde_json::to_value(&light).unwrap()["theme"], "light");
         let transparent: Settings = serde_json::from_str(r#"{"theme":"transparent"}"#).unwrap();
         assert_eq!(transparent.theme, Theme::Transparent);
         assert_eq!(
             serde_json::to_value(&transparent).unwrap()["theme"],
             "transparent"
+        );
+        let catppuccin: Settings = serde_json::from_str(r#"{"theme":"catppuccin-blue"}"#).unwrap();
+        assert_eq!(catppuccin.theme, Theme::Custom("catppuccin-blue".into()));
+        assert_eq!(
+            serde_json::to_value(&catppuccin).unwrap()["theme"],
+            "catppuccin-blue"
         );
         let audio: Settings = serde_json::from_str(r#"{"show_audio_info":true}"#).unwrap();
         assert!(audio.show_audio_info);
@@ -439,6 +520,60 @@ mod tests {
         let bak = std::fs::read_to_string(d.join("config.json.bak")).unwrap();
         assert!(bak.contains("secret"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn external_theme_format_is_strict() {
+        let json = r##"{
+            "name":"Test",
+            "background":"#000000",
+            "text":"#111111",
+            "accent":"#222222",
+            "heart":"#333333",
+            "error":"#444444",
+            "sub":"#555555",
+            "muted":"#666666",
+            "border":"#777777",
+            "selection":"#888888",
+            "on_accent":"#999999"
+        }"##;
+        assert!(serde_json::from_str::<crate::app::ThemeDefinition>(json).is_ok());
+        assert!(!super::valid_hex("#12345"));
+        assert!(!super::valid_hex("#12345g"));
+        assert!(super::valid_hex("#A1b2C3"));
+        assert!(
+            serde_json::from_str::<crate::app::ThemeDefinition>(
+                &json.replace("\"name\":\"Test\"", "\"name\":\"Test\",\"extra\":true")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn only_valid_external_themes_are_loaded() {
+        let d = temp_dir("themes");
+        let valid = r##"{
+            "name":"Valid",
+            "background":"#000000", "text":"#111111", "accent":"#222222",
+            "heart":"#333333", "error":"#444444", "sub":"#555555",
+            "muted":"#666666", "border":"#777777", "selection":"#888888",
+            "on_accent":"#999999"
+        }"##;
+        std::fs::write(d.join("valid.json"), valid).unwrap();
+        std::fs::write(
+            d.join("bad-color.json"),
+            valid.replace("#000000", "#00000g"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("extra-field.json"),
+            valid.replace("\"name\":\"Valid\"", "\"name\":\"Valid\",\"extra\":true"),
+        )
+        .unwrap();
+        let themes = super::load_themes_from(&d);
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].id, "valid");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

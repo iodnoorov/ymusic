@@ -295,17 +295,58 @@ pub enum Modal {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
-    Dark,
-    Light,
     Transparent,
+    Custom(String),
 }
 
 impl Theme {
-    const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::Transparent];
+    pub fn builtins() -> [Self; 1] {
+        [Self::Transparent]
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Transparent => "transparent",
+            Self::Custom(id) => id,
+        }
+    }
+}
+
+impl serde::Serialize for Theme {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Ok(match id.as_str() {
+            "transparent" => Self::Transparent,
+            _ => Self::Custom(id),
+        })
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeDefinition {
+    #[serde(skip)]
+    pub id: String,
+    pub name: String,
+    pub background: String,
+    pub text: String,
+    pub accent: String,
+    pub heart: String,
+    pub error: String,
+    pub sub: String,
+    pub muted: String,
+    pub border: String,
+    pub selection: String,
+    pub on_accent: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -567,6 +608,7 @@ pub struct App {
     /// Nerd Font icons (false — plain Unicode symbols).
     pub icons: bool,
     pub theme: Theme,
+    pub themes: Vec<ThemeDefinition>,
     /// What «Сейчас играет» shows above the track; covers are downloaded only for `Art::Cover`.
     pub art: Art,
     pub output: Output,
@@ -692,6 +734,7 @@ impl App {
             podcast_speed: 256,
             icons: true,
             theme: Theme::default(),
+            themes: Vec::new(),
             art: Art::Cover,
             output: Output::Auto,
             interfaces: Vec::new(),
@@ -2451,6 +2494,16 @@ impl App {
         s != Setting::PodcastSpeed || self.podcast_background == Background::Limited
     }
 
+    pub fn theme_options(&self) -> Vec<Theme> {
+        let mut themes = Theme::builtins().to_vec();
+        themes.extend(
+            self.themes
+                .iter()
+                .map(|theme| Theme::Custom(theme.id.clone())),
+        );
+        themes
+    }
+
     /// Current value of a settings row; `None` for rows that are actions.
     pub fn setting_value(&self, s: Setting) -> Option<String> {
         Some(match s {
@@ -2489,10 +2542,14 @@ impl App {
             }
             .to_string(),
             Setting::Art => self.art.name().to_string(),
-            Setting::Theme => match self.theme {
-                Theme::Dark => "тёмная",
-                Theme::Light => "светлая",
+            Setting::Theme => match &self.theme {
                 Theme::Transparent => "прозрачная",
+                Theme::Custom(id) => self
+                    .themes
+                    .iter()
+                    .find(|theme| theme.id == *id)
+                    .map(|theme| theme.name.as_str())
+                    .unwrap_or(id),
             }
             .into(),
             Setting::Icons => if self.icons { "вкл" } else { "выкл" }.to_string(),
@@ -2630,11 +2687,12 @@ impl App {
             }
             Setting::Icons => self.set_icons(!self.icons),
             Setting::Theme => {
-                let i = Theme::ALL
+                let themes = self.theme_options();
+                let i = themes
                     .iter()
                     .position(|theme| *theme == self.theme)
                     .unwrap_or(0);
-                self.theme = Theme::ALL[cycle(i, Theme::ALL.len())];
+                self.theme = themes[cycle(i, themes.len())].clone();
             }
             Setting::Output => {
                 let i = Output::ALL
@@ -3605,19 +3663,7 @@ mod tests {
         app.on_key(key(KeyCode::Right));
         assert!(app.icons);
         app.on_key(key(KeyCode::Char('j')));
-        assert_eq!(app.theme, Theme::Dark);
-        app.on_key(key(KeyCode::Enter));
-        assert_eq!(app.theme, Theme::Light);
-        app.on_key(key(KeyCode::Right));
         assert_eq!(app.theme, Theme::Transparent);
-        app.on_key(key(KeyCode::Right));
-        assert_eq!(app.theme, Theme::Dark);
-        app.on_key(key(KeyCode::Left));
-        assert_eq!(app.theme, Theme::Transparent);
-        app.on_key(key(KeyCode::Left));
-        assert_eq!(app.theme, Theme::Light);
-        app.on_key(key(KeyCode::Left));
-        assert_eq!(app.theme, Theme::Dark);
         // «Обратный отсчёт».
         app.on_key(key(KeyCode::Char('j')));
         app.on_key(key(KeyCode::Enter));

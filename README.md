@@ -99,7 +99,7 @@ sudo dnf install ./ymusic-cli-*.x86_64.rpm   # на ARM64 — *.aarch64.rpm
 Установка в Linux:
 
 ```bash
-V=3.18.0
+V=3.19.0
 A=$(uname -m)   # x86_64 или aarch64
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz"
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz.sha256"
@@ -123,10 +123,10 @@ xattr -d com.apple.quarantine ./ymusic
 Нужны Rust **1.90 или новее** и компилятор C++. В macOS предварительно установите Command Line Tools:
 `xcode-select --install`.
 
-Установка версии 3.18.0 через Cargo:
+Установка версии 3.19.0 через Cargo:
 
 ```bash
-cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.18.0 ymusic-cli
+cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.19.0 ymusic-cli
 ```
 
 Чтобы собрать текущую версию из репозитория:
@@ -273,6 +273,10 @@ Ynison восстанавливает очередь, текущий трек и
 Токен и настройки хранятся в `~/.config/ymusic/config.json` (или `$XDG_CONFIG_HOME/ymusic/config.json`),
 права файла — `0600`. Если редактируете конфиг вручную, сначала закройте приложение:
 при выходе оно сохраняет настройки. «Меньше ИИ-музыки» хранится в аккаунте Яндекса.
+
+Внешние темы устанавливаются копированием JSON-файлов из репозитория
+[ymusic-themes](https://github.com/iodnoorov/ymusic-themes) в
+`~/.config/ymusic/themes/`. После следующего запуска они появятся в настройке «Тема».
 
 ### Отображение в терминале
 

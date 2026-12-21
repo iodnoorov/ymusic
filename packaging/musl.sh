@@ -15,6 +15,8 @@ x86_64 | aarch64) ;;
 *) echo "unsupported architecture: $arch" >&2 && exit 1 ;;
 esac
 target=$arch-unknown-linux-musl
+zig_arch=$arch
+[ "$arch" = x86_64 ] && zig_arch=x86_64
 var=$(echo "$target" | tr a-z- A-Z_)
 tools=$(cd "$(dirname "$0")/.." && pwd)/target/musl-tools
 mkdir -p "$tools"
@@ -22,8 +24,8 @@ mkdir -p "$tools"
 # cc-rs passes its own --target; zig takes the target from -target instead.
 cat >"$tools/cc-$arch" <<EOF
 #!/bin/sh
-for arg; do shift; case "\$arg" in --target=*) ;; *) set -- "\$@" "\$arg" ;; esac; done
-exec zig cc -target $arch-linux-musl "\$@"
+for arg; do shift; case "\$arg" in --target=*|${arch:+-march=x86-64}) ;; *) set -- "\$@" "\$arg" ;; esac; done
+exec zig cc -target $zig_arch-linux-musl "\$@"
 EOF
 printf '#!/bin/sh\nexec zig ar "$@"\n' >"$tools/ar"
 chmod +x "$tools/cc-$arch" "$tools/ar"

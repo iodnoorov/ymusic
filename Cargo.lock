@@ -3829,7 +3829,7 @@ dependencies = [
 
 [[package]]
 name = "ymusic-api"
-version = "3.18.0"
+version = "3.19.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3848,7 +3848,7 @@ dependencies = [
 
 [[package]]
 name = "ymusic-cli"
-version = "3.18.0"
+version = "3.19.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3879,7 +3879,7 @@ dependencies = [
 
 [[package]]
 name = "ymusic-core"
-version = "3.18.0"
+version = "3.19.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3888,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "ymusic-player"
-version = "3.18.0"
+version = "3.19.0"
 dependencies = [
  "anyhow",
  "fdk-aac",
