@@ -205,6 +205,10 @@ fn valid_hex(value: &str) -> bool {
         && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
+fn valid_background(value: &str) -> bool {
+    value == "transparent" || valid_hex(value)
+}
+
 fn valid_theme_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -215,7 +219,20 @@ fn valid_theme_id(id: &str) -> bool {
 
 /// Loads user-provided theme definitions from `~/.config/ymusic/themes/*.json`.
 pub fn load_themes() -> Vec<ThemeDefinition> {
-    load_themes_from(&dir().join("themes"))
+    let themes_dir = dir().join("themes");
+    if let Err(error) = ensure_theme_dir_at(&themes_dir) {
+        eprintln!(
+            "ymusic: не удалось создать каталог тем {}: {error}",
+            themes_dir.display()
+        );
+        return Vec::new();
+    }
+    load_themes_from(&themes_dir)
+}
+
+fn ensure_theme_dir_at(themes_dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(themes_dir)
+        .with_context(|| format!("не удалось создать каталог тем {}", themes_dir.display()))
 }
 
 fn load_themes_from(theme_dir: &Path) -> Vec<ThemeDefinition> {
@@ -233,8 +250,8 @@ fn load_themes_from(theme_dir: &Path) -> Vec<ThemeDefinition> {
                 Ok(mut theme)
                     if valid_theme_id(&id)
                         && !theme.name.trim().is_empty()
+                        && valid_background(&theme.background)
                         && [
-                            &theme.background,
                             &theme.text,
                             &theme.accent,
                             &theme.heart,
@@ -276,6 +293,9 @@ impl Config {
     /// A config that fails to parse is moved to `config.json.bak`, so saving the defaults
     /// on exit does not destroy the token and settings in it.
     pub fn load() -> Config {
+        if let Err(error) = ensure_theme_dir_at(&dir().join("themes")) {
+            eprintln!("ymusic: {error}");
+        }
         Self::load_from(&path())
     }
 
@@ -308,6 +328,7 @@ impl Config {
     /// A symlinked config (dotfiles) is written through: its target is replaced, not the link.
     pub fn save(&self) -> Result<()> {
         std::fs::create_dir_all(dir()).context("не удалось создать каталог конфигурации")?;
+        ensure_theme_dir_at(&dir().join("themes"))?;
         self.save_to(&path())
     }
 
@@ -541,6 +562,8 @@ mod tests {
         assert!(!super::valid_hex("#12345"));
         assert!(!super::valid_hex("#12345g"));
         assert!(super::valid_hex("#A1b2C3"));
+        assert!(super::valid_background("transparent"));
+        assert!(!super::valid_background("TRANSPARENT"));
         assert!(
             serde_json::from_str::<crate::app::ThemeDefinition>(
                 &json.replace("\"name\":\"Test\"", "\"name\":\"Test\",\"extra\":true")
@@ -554,7 +577,7 @@ mod tests {
         let d = temp_dir("themes");
         let valid = r##"{
             "name":"Valid",
-            "background":"#000000", "text":"#111111", "accent":"#222222",
+            "background":"transparent", "text":"#111111", "accent":"#222222",
             "heart":"#333333", "error":"#444444", "sub":"#555555",
             "muted":"#666666", "border":"#777777", "selection":"#888888",
             "on_accent":"#999999"
@@ -562,7 +585,7 @@ mod tests {
         std::fs::write(d.join("valid.json"), valid).unwrap();
         std::fs::write(
             d.join("bad-color.json"),
-            valid.replace("#000000", "#00000g"),
+            valid.replace("#111111", "#11111g"),
         )
         .unwrap();
         std::fs::write(
@@ -573,6 +596,17 @@ mod tests {
         let themes = super::load_themes_from(&d);
         assert_eq!(themes.len(), 1);
         assert_eq!(themes[0].id, "valid");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn theme_directory_is_created_when_missing() {
+        let d = temp_dir("theme-directory");
+        let themes_dir = d.join("themes");
+        assert!(!themes_dir.exists());
+
+        super::ensure_theme_dir_at(&themes_dir).unwrap();
+        assert!(themes_dir.is_dir());
         let _ = std::fs::remove_dir_all(d);
     }
 

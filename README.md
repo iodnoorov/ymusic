@@ -99,7 +99,7 @@ sudo dnf install ./ymusic-cli-*.x86_64.rpm   # на ARM64 — *.aarch64.rpm
 Установка в Linux:
 
 ```bash
-V=3.19.0
+V=3.19.1
 A=$(uname -m)   # x86_64 или aarch64
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz"
 curl -fLO "https://github.com/iodnoorov/ymusic/releases/download/v$V/ymusic-$V-$A-linux.tar.gz.sha256"
@@ -123,10 +123,10 @@ xattr -d com.apple.quarantine ./ymusic
 Нужны Rust **1.90 или новее** и компилятор C++. В macOS предварительно установите Command Line Tools:
 `xcode-select --install`.
 
-Установка версии 3.19.0 через Cargo:
+Установка версии 3.19.1 через Cargo:
 
 ```bash
-cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.19.0 ymusic-cli
+cargo install --locked --git https://github.com/iodnoorov/ymusic --tag v3.19.1 ymusic-cli
 ```
 
 Чтобы собрать текущую версию из репозитория:
@@ -280,7 +280,7 @@ ymusic поддерживает внешние темы в формате JSON. 
 Catppuccin Blue — находятся в отдельном репозитории
 [iodnoorov/ymusic-themes](https://github.com/iodnoorov/ymusic-themes).
 
-Скопируйте нужные JSON-файлы в каталог тем и перезапустите программу:
+При запуске ymusic каталог тем создаётся автоматически. Скопируйте нужные JSON-файлы в него и перезапустите программу:
 
 ```bash
 mkdir -p ~/.config/ymusic/themes
@@ -289,8 +289,10 @@ ymusic
 ```
 
 Темы проверяются строго: неизвестные поля, пропущенные обязательные поля и цвета
-не в формате `#RRGGBB` приводят к пропуску файла. Некорректная тема не появляется
-в настройках. Полное описание формата приведено в [руководстве](docs/FEATURES.md#внешние-темы).
+не в формате `#RRGGBB` приводят к пропуску файла. Для `background` дополнительно
+разрешено значение `transparent`, использующее фон терминала. Некорректная тема не
+появляется в настройках. Полное описание формата приведено в
+[руководстве](docs/FEATURES.md#внешние-темы).
 
 ### Отображение в терминале
 
@@ -306,7 +308,6 @@ ymusic
 
 - Выбор действия после конца выпуска подкаста: остановиться или включить следующий.
 - Отдельный раздел для аудиокниг.
-- Разрешить значение `"transparent"` для поля `background` во внешних JSON-темах.
 
 ## Дополнительная информация
 

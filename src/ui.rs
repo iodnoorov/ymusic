@@ -80,6 +80,9 @@ impl Palette {
 }
 
 fn color(value: &str, fallback: Color) -> Color {
+    if value == "transparent" {
+        return Color::Reset;
+    }
     let Some(hex) = value.strip_prefix('#') else {
         return fallback;
     };
@@ -2534,6 +2537,12 @@ fn draw_modal(f: &mut Frame, app: &App) {
 mod tests {
     use crate::api::Track;
     use crate::app::{App, Tab};
+    use ratatui::style::Color;
+
+    #[test]
+    fn transparent_theme_background_uses_terminal_default() {
+        assert_eq!(super::color("transparent", Color::Red), Color::Reset);
+    }
 
     #[test]
     fn player_audio_info_toggle() {
