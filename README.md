@@ -178,7 +178,7 @@ ymusic logout                         # выйти из аккаунта
 <details>
 <summary>Как получить токен вручную</summary>
 
-Откройте <https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d>
+Откройте <https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d&scope=music%3Acontent+music%3Aread+music%3Awrite>
 и войдите в аккаунт. Браузер перейдёт на адрес `https://music.yandex.ru/#access_token=...&token_type=bearer...`.
 Токен — значение между `access_token=` и `&`.
 
