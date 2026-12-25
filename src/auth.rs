@@ -27,7 +27,9 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub fn auth_url() -> String {
     crate::config::env_str("LOGIN_URL").unwrap_or_else(|| {
-        format!("https://oauth.yandex.ru/authorize?response_type=token&client_id={CLIENT_ID}")
+        format!(
+            "https://oauth.yandex.ru/authorize?response_type=token&client_id={CLIENT_ID}&scope=music%3Acontent+music%3Aread+music%3Awrite"
+        )
     })
 }
 
